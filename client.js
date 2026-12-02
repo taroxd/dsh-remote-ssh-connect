@@ -146,9 +146,20 @@ window.__ModuleLoader__.load({
       wsSyncedNotice: '已将远程工作区「{title}」同步至左侧导航栏 Workspaces',
 
       pluginDiffTitle: '本地与远端插件差异提示',
-      pluginDiffMissingOnRemote: '以下本地插件尚未安装到远端（如需在远程会话中使用其后台工具，可一键同步）：',
-      pluginDiffMissingOnLocal: '远端已安装以下本地未安装的插件（后台工具会自动回退为通用卡片展示；若需其专属定制 UI 可在浏览器打开远端原生界面）：',
-      btnSyncDiffPlugin: '同步 {name}',
+      pluginDiffMissingOnRemote: '以下本地插件尚未安装到远端（点击即可同步到远端）：',
+      pluginDiffMissingOnLocal: '远端已安装以下本地未安装的插件（点击即可同步到本地）：',
+      pluginDiffVersionMismatch: '以下插件两端均已安装但版本不同（选择同步方向，覆盖前会二次确认）：',
+      btnSyncDiffPlugin: '同步 {name} 到远端',
+      btnPullDiffPlugin: '同步 {name} 到本地',
+      btnPushToRemote: '本地 → 远端',
+      btnPullToLocal: '远端 → 本地',
+      diffVersionPair: '{name}：本地 v{localVersion} / 远端 v{remoteVersion}',
+      diffPushTitle: '将本地插件 {name} 安装到远端 {host}',
+      diffPullTitle: '将远端 {host} 上的插件 {name} 安装到本地',
+      pullSuccessFresh: '已通过 {source} 将远端 {host} 的插件 {name} (v{version}) 安装到本地',
+      pullSuccessReinstalled: '已删除本地原有版本并通过 {source} 安装远端 {host} 的插件 {name} (v{version})',
+      pullRestartRequired: '本地 DSH 需要重启后此插件才会生效。',
+      errHostRouteMissing: '本地 DSH 后台仍在运行旧版插件代码，尚未提供此接口。请重启 DSH 后重试。',
       btnCollapseDiff: '收起',
       btnExpandDiff: '展开',
 
@@ -168,8 +179,15 @@ window.__ModuleLoader__.load({
       btnConfirmRemoveInvalidWs: '确认删除',
       btnRemovingInvalidWs: '正在删除…',
 
-      overwriteModalTitle: '远端插件版本更高 — 确认覆盖安装？',
-      overwriteModalDesc: '远端主机 {host}（Profile: {profile}）上已安装插件 {name}，且远端版本（v{remoteVersion}）高于本地版本（v{localVersion}）。确认继续将删除远端已有插件并重新安装本地版本（v{localVersion}）。',
+      overwriteModalTitle: '远端已安装不同版本 — 确认覆盖安装？',
+      overwriteModalDesc: '远端主机 {host}（Profile: {profile}）上已安装插件 {name}，远端版本（v{remoteVersion}）与本地版本（v{localVersion}）不同。确认继续将删除远端已有插件并安装本地版本（v{localVersion}）。',
+      pullOverwriteModalTitle: '本地已安装不同版本 — 确认覆盖安装？',
+      pullOverwriteModalDesc: '本地已安装插件 {name}（v{localVersion}），与远端主机 {host}（Profile: {profile}）上的版本（v{remoteVersion}）不同。确认继续将删除本地已有插件并安装远端版本（v{remoteVersion}）。',
+      overwriteDirectionLabel: '同步方向',
+      directionPush: '本地 → 远端 {host}',
+      directionPull: '远端 {host} → 本地',
+      overwriteLocalInstalledLabel: '本地已安装版本',
+      overwriteRemoteSourceVerLabel: '远端待同步版本',
       overwriteRemoteVerLabel: '远端已安装版本',
       overwriteLocalVerLabel: '本地待同步版本',
       overwriteSourceLabel: '同步安装方式',
@@ -282,9 +300,20 @@ window.__ModuleLoader__.load({
       wsSyncedNotice: 'Synchronized remote workspace "{title}" to Workspaces in the left sidebar',
 
       pluginDiffTitle: 'Local & remote plugin differences',
-      pluginDiffMissingOnRemote: 'Local plugins not installed on remote (sync them if your remote sessions need their tools):',
-      pluginDiffMissingOnLocal: 'Remote plugins not installed locally (backend tools still run on remote with generic card fallback; open remote native DSH if custom UI is needed):',
-      btnSyncDiffPlugin: 'Sync {name}',
+      pluginDiffMissingOnRemote: 'Local plugins not installed on remote (click to sync them to the remote):',
+      pluginDiffMissingOnLocal: 'Remote plugins not installed locally (click to sync them to this machine):',
+      pluginDiffVersionMismatch: 'Installed on both sides with different versions (pick a direction; replacing asks for confirmation):',
+      btnSyncDiffPlugin: 'Sync {name} to remote',
+      btnPullDiffPlugin: 'Sync {name} to local',
+      btnPushToRemote: 'Local → remote',
+      btnPullToLocal: 'Remote → local',
+      diffVersionPair: '{name}: local v{localVersion} / remote v{remoteVersion}',
+      diffPushTitle: 'Install local plugin {name} on remote host {host}',
+      diffPullTitle: 'Install plugin {name} from remote host {host} into the local profile',
+      pullSuccessFresh: 'Installed {name} (v{version}) from host {host} into the local profile via {source}',
+      pullSuccessReinstalled: 'Removed the local copy and installed {name} (v{version}) from host {host} via {source}',
+      pullRestartRequired: 'The local DSH must restart before this plugin takes effect.',
+      errHostRouteMissing: 'The local DSH backend is still running an older copy of this plugin that lacks this endpoint. Restart DSH and try again.',
       btnCollapseDiff: 'Collapse',
       btnExpandDiff: 'Expand',
 
@@ -304,8 +333,15 @@ window.__ModuleLoader__.load({
       btnConfirmRemoveInvalidWs: 'Confirm & remove',
       btnRemovingInvalidWs: 'Removing…',
 
-      overwriteModalTitle: 'Remote plugin version is newer — confirm reinstall?',
-      overwriteModalDesc: 'Host "{host}" (profile: "{profile}") already has "{name}" installed at version v{remoteVersion}, which is newer than your local version (v{localVersion}). Proceeding will remove the remote copy and reinstall v{localVersion}.',
+      overwriteModalTitle: 'Remote has a different version — confirm reinstall?',
+      overwriteModalDesc: 'Host "{host}" (profile: "{profile}") already has "{name}" installed at v{remoteVersion}, which differs from your local version (v{localVersion}). Proceeding will remove the remote copy and install v{localVersion}.',
+      pullOverwriteModalTitle: 'Local profile has a different version — confirm reinstall?',
+      pullOverwriteModalDesc: '"{name}" is installed locally at v{localVersion}, which differs from the version on host "{host}" (profile: "{profile}", v{remoteVersion}). Proceeding will remove the local copy and install v{remoteVersion}.',
+      overwriteDirectionLabel: 'Direction',
+      directionPush: 'Local → remote {host}',
+      directionPull: 'Remote {host} → local',
+      overwriteLocalInstalledLabel: 'Installed locally',
+      overwriteRemoteSourceVerLabel: 'Remote version to install',
       overwriteRemoteVerLabel: 'Installed on remote',
       overwriteLocalVerLabel: 'Local version to install',
       overwriteSourceLabel: 'Install method',
@@ -785,6 +821,26 @@ window.__ModuleLoader__.load({
   flex-wrap: wrap;
   gap: 6px;
 }
+.dsh-rc-diff-sync-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.dsh-rc-diff-arrow {
+  font-weight: 700;
+  color: var(--dsw-alias-brand-primary);
+}
+.dsh-rc-diff-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.dsh-rc-diff-row-name {
+  color: var(--dsw-alias-label-primary);
+  word-break: break-all;
+}
 .dsh-rc-url-link {
   color: var(--dsw-alias-brand-primary);
   text-decoration: underline;
@@ -1010,7 +1066,9 @@ window.__ModuleLoader__.load({
       try {
         json = await response.json()
       } catch {
-        throw new Error(`HTTP ${response.status}`)
+        const err = new Error(`HTTP ${response.status} (api/remote-ssh-connect/${op})`)
+        err.status = response.status
+        throw err
       }
       if (!json || json.ok !== true) {
         throw new Error(json?.error ?? `HTTP ${response.status}`)
@@ -1349,30 +1407,43 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const isPull = confirmInfo.direction === 'pull'
+      const descParams = {
+        host: confirmInfo.host,
+        profile: confirmInfo.profile || 'web',
+        name: confirmInfo.pluginName,
+        remoteVersion: confirmInfo.remoteVersion,
+        localVersion: confirmInfo.localVersion,
+      }
+      const targetVersion = isPull ? confirmInfo.remoteVersion : confirmInfo.localVersion
+      const replacedVersion = isPull ? confirmInfo.localVersion : confirmInfo.remoteVersion
+
       return h('div', {
         className: 'dsh-rc-modal-backdrop',
         role: 'dialog',
         'aria-modal': 'true',
+        'data-sync-direction': isPull ? 'pull' : 'push',
         onClick: (e) => { if (e.target === e.currentTarget && !submitting) onCancel() },
       },
       h('div', { className: 'dsh-rc-modal' },
-        h('h3', { className: 'dsh-rc-modal-title' }, t('overwriteModalTitle')),
+        h('h3', { className: 'dsh-rc-modal-title' },
+          t(isPull ? 'pullOverwriteModalTitle' : 'overwriteModalTitle')),
         h('p', { className: 'dsh-rc-modal-desc' },
-          t('overwriteModalDesc', {
-            host: confirmInfo.host,
-            profile: confirmInfo.profile || 'web',
-            name: confirmInfo.pluginName,
-            remoteVersion: confirmInfo.remoteVersion,
-            localVersion: confirmInfo.localVersion,
-          })),
+          t(isPull ? 'pullOverwriteModalDesc' : 'overwriteModalDesc', descParams)),
         h('div', { className: 'dsh-rc-connected-box' },
           h('div', { className: 'dsh-rc-kv-row' },
-            h('span', { className: 'dsh-rc-kv-label' }, t('overwriteRemoteVerLabel')),
-            h('span', { className: 'dsh-rc-kv-val', style: { color: 'var(--dsw-alias-state-warn-primary)' } },
-              `v${confirmInfo.remoteVersion}`)),
+            h('span', { className: 'dsh-rc-kv-label' }, t('overwriteDirectionLabel')),
+            h('span', { className: 'dsh-rc-kv-val' },
+              t(isPull ? 'directionPull' : 'directionPush', { host: confirmInfo.host }))),
           h('div', { className: 'dsh-rc-kv-row' },
-            h('span', { className: 'dsh-rc-kv-label' }, t('overwriteLocalVerLabel')),
-            h('span', { className: 'dsh-rc-kv-val' }, `v${confirmInfo.localVersion}`)),
+            h('span', { className: 'dsh-rc-kv-label' },
+              t(isPull ? 'overwriteLocalInstalledLabel' : 'overwriteRemoteVerLabel')),
+            h('span', { className: 'dsh-rc-kv-val', style: { color: 'var(--dsw-alias-state-warn-primary)' } },
+              `v${replacedVersion}`)),
+          h('div', { className: 'dsh-rc-kv-row' },
+            h('span', { className: 'dsh-rc-kv-label' },
+              t(isPull ? 'overwriteRemoteSourceVerLabel' : 'overwriteLocalVerLabel')),
+            h('span', { className: 'dsh-rc-kv-val' }, `v${targetVersion}`)),
           h('div', { className: 'dsh-rc-kv-row' },
             h('span', { className: 'dsh-rc-kv-label' }, t('overwriteSourceLabel')),
             h('span', { className: 'dsh-rc-kv-val' }, sourceKindText(confirmInfo.sourceKind, t)))),
@@ -1474,6 +1545,8 @@ window.__ModuleLoader__.load({
 
       const [selectedPlugin, setSelectedPlugin] = React.useState(() => (localPlugins?.[0]?.name ?? ''))
       const [syncingPlugin, setSyncingPlugin] = React.useState(false)
+      const [syncingPluginName, setSyncingPluginName] = React.useState('')
+      const [syncOrigin, setSyncOrigin] = React.useState('row')
       const [syncNotice, setSyncNotice] = React.useState(null)
       const [syncError, setSyncError] = React.useState(null)
 
@@ -1608,13 +1681,22 @@ window.__ModuleLoader__.load({
         } catch {}
       }
 
-      const triggerSyncPlugin = async (pluginNameToSync) => {
+      const triggerSyncPlugin = async (pluginNameToSync, direction = 'push', origin = 'row') => {
         if (!pluginNameToSync || syncingPlugin) return
         setSyncingPlugin(true)
+        setSyncOrigin(origin)
+        setSyncingPluginName(`${direction}:${pluginNameToSync}`)
         setSyncNotice(null)
         setSyncError(null)
         const describeSync = (r) => {
           const srcLabel = sourceKindText(r.sourceKind, t)
+          if (r.direction === 'pull') {
+            const version = r.installedVersion || r.remoteVersion
+            const base = r.reinstalled
+              ? t('pullSuccessReinstalled', { name: r.pluginName, version, source: srcLabel, host: r.host })
+              : t('pullSuccessFresh', { name: r.pluginName, version, source: srcLabel, host: r.host })
+            return r.restartRequired ? `${base} ${t('pullRestartRequired')}` : base
+          }
           const version = r.installedVersion || r.localVersion
           const base = r.reinstalled
             ? t('syncSuccessReinstalled', { name: r.pluginName, version, source: srcLabel })
@@ -1625,15 +1707,18 @@ window.__ModuleLoader__.load({
           const res = await onSyncPlugin(item.alias, pluginNameToSync, false, (confirmedResult) => {
             setSyncNotice(describeSync(confirmedResult))
             void loadRemoteWorkspaces()
-          })
+          }, direction)
           if (res && res.status === 'synced') {
             setSyncNotice(describeSync(res))
             void loadRemoteWorkspaces()
           }
         } catch (err) {
-          setSyncError(err instanceof Error ? err.message : String(err))
+          setSyncError(err?.status === 404
+            ? t('errHostRouteMissing')
+            : (err instanceof Error ? err.message : String(err)))
         } finally {
           setSyncingPlugin(false)
+          setSyncingPluginName('')
         }
       }
 
@@ -1670,9 +1755,26 @@ window.__ModuleLoader__.load({
       )
 
       const isZh = String(localeId || '').toLowerCase().startsWith('zh')
-      const diffCount = (pluginDiff?.missingOnRemote?.length || 0) + (pluginDiff?.missingOnLocal?.length || 0)
+      const diffCount = (pluginDiff?.missingOnRemote?.length || 0) +
+        (pluginDiff?.missingOnLocal?.length || 0) +
+        (pluginDiff?.versionMismatches?.length || 0)
       const hasPluginDiff = Boolean(pluginDiff && diffCount > 0)
       const isDiffCollapsed = sharedState.isPluginDiffCollapsed(item.alias)
+      const pluginLabel = (p) => (isZh ? p.title?.zh : p.title?.en) || p.name
+      const diffSyncButton = ({ key, name, direction, label, title }) => {
+        const busy = syncingPluginName === `${direction}:${name}`
+        return h('button', {
+          key,
+          type: 'button',
+          className: 'dsh-rc-btn dsh-rc-btn-sm dsh-rc-diff-sync-btn',
+          'data-sync-direction': direction,
+          disabled: syncingPlugin,
+          title,
+          onClick: () => triggerSyncPlugin(name, direction, 'diff'),
+        },
+        h('span', { className: 'dsh-rc-diff-arrow', 'aria-hidden': 'true' }, direction === 'pull' ? '↓' : '↑'),
+        busy ? t('btnSyncingPlugin') : label)
+      }
 
       return h('li', {
         className: 'dsh-rc-card',
@@ -1771,8 +1873,8 @@ window.__ModuleLoader__.load({
               }, syncingPlugin ? t('btnSyncingPlugin') : t('btnSyncPlugin')))
             : h('span', { className: 'dsh-rc-field-hint' }, t('syncPluginNoLocal'))),
 
-        syncNotice && h('div', { className: 'dsh-rc-notice', role: 'status' }, syncNotice),
-        syncError && h('div', { className: 'dsh-rc-error-inline', role: 'alert' }, syncError),
+        syncOrigin !== 'diff' && syncNotice && h('div', { className: 'dsh-rc-notice', role: 'status' }, syncNotice),
+        syncOrigin !== 'diff' && syncError && h('div', { className: 'dsh-rc-error-inline', role: 'alert' }, syncError),
 
         // Sync remote workspace row (no globe icon, no sync by path button)
         h('div', { className: 'dsh-rc-sync-row', 'data-sync-workspace-row': item.alias },
@@ -1839,24 +1941,50 @@ window.__ModuleLoader__.load({
           !isDiffCollapsed && pluginDiff.missingOnRemote?.length > 0 && h('div', { className: 'dsh-rc-diff-section' },
             h('span', null, t('pluginDiffMissingOnRemote')),
             h('div', { className: 'dsh-rc-diff-tags' },
-              pluginDiff.missingOnRemote.map((mp) => {
-                const pTitle = (isZh ? mp.title?.zh : mp.title?.en) || mp.name
-                return h('button', {
-                  key: mp.name,
-                  type: 'button',
-                  className: 'dsh-rc-btn dsh-rc-btn-sm',
-                  disabled: syncingPlugin,
-                  onClick: () => triggerSyncPlugin(mp.name),
-                }, t('btnSyncDiffPlugin', { name: `${pTitle} (v${mp.version})` }))
-              }))),
+              pluginDiff.missingOnRemote.map((mp) => diffSyncButton({
+                key: mp.name,
+                name: mp.name,
+                direction: 'push',
+                label: t('btnSyncDiffPlugin', { name: `${pluginLabel(mp)} (v${mp.version})` }),
+                title: t('diffPushTitle', { name: mp.name, host: item.alias }),
+              })))),
           !isDiffCollapsed && pluginDiff.missingOnLocal?.length > 0 && h('div', { className: 'dsh-rc-diff-section' },
             h('span', null, t('pluginDiffMissingOnLocal')),
             h('div', { className: 'dsh-rc-diff-tags' },
-              pluginDiff.missingOnLocal.map((rp) => {
-                const pTitle = (isZh ? rp.title?.zh : rp.title?.en) || rp.name
-                return h('span', { key: rp.name, className: 'dsh-rc-badge' },
-                  `${pTitle} (${rp.name} v${rp.version})`)
+              pluginDiff.missingOnLocal.map((rp) => diffSyncButton({
+                key: rp.name,
+                name: rp.name,
+                direction: 'pull',
+                label: t('btnPullDiffPlugin', { name: `${pluginLabel(rp)} (${rp.name} v${rp.version})` }),
+                title: t('diffPullTitle', { name: rp.name, host: item.alias }),
               })))),
+          !isDiffCollapsed && pluginDiff.versionMismatches?.length > 0 && h('div', { className: 'dsh-rc-diff-section' },
+            h('span', null, t('pluginDiffVersionMismatch')),
+            pluginDiff.versionMismatches.map((vp) => h('div', { key: vp.name, className: 'dsh-rc-diff-row' },
+              h('span', { className: 'dsh-rc-diff-row-name' },
+                t('diffVersionPair', {
+                  name: pluginLabel(vp),
+                  localVersion: vp.localVersion,
+                  remoteVersion: vp.remoteVersion,
+                })),
+              h('div', { className: 'dsh-rc-diff-tags' },
+                diffSyncButton({
+                  key: 'push',
+                  name: vp.name,
+                  direction: 'push',
+                  label: t('btnPushToRemote'),
+                  title: t('diffPushTitle', { name: vp.name, host: item.alias }),
+                }),
+                diffSyncButton({
+                  key: 'pull',
+                  name: vp.name,
+                  direction: 'pull',
+                  label: t('btnPullToLocal'),
+                  title: t('diffPullTitle', { name: vp.name, host: item.alias }),
+                })))))),
+
+        syncOrigin === 'diff' && syncNotice && h('div', { className: 'dsh-rc-notice', role: 'status' }, syncNotice),
+        syncOrigin === 'diff' && syncError && h('div', { className: 'dsh-rc-error-inline', role: 'alert' }, syncError),
 
         configDiffersFromActive && h('div', { className: 'dsh-rc-field-hint' },
           t('nextConfigNotice', {
@@ -3086,13 +3214,18 @@ window.__ModuleLoader__.load({
             }
           }
 
-          const handleSyncPlugin = async (host, pluginName, force = false, onForceComplete) => {
-            const res = await callHost('sync-plugin', { host, pluginName, force })
+          const handleSyncPlugin = async (host, pluginName, force = false, onForceComplete, direction = 'push') => {
+            const route = direction === 'pull' ? 'pull-plugin' : 'sync-plugin'
+            const res = await callHost(route, { host, pluginName, force })
             if (res && res.status === 'confirm_required') {
               setOverwriteModalInfo({
                 ...res,
+                direction: res.direction || direction,
                 onForceComplete,
               })
+            }
+            if (res && res.status === 'synced' && direction === 'pull') {
+              await fetchHosts(false)
             }
             return res
           }
@@ -3100,7 +3233,7 @@ window.__ModuleLoader__.load({
           const handleConfirmOverwrite = async (info) => {
             setActionError(null)
             try {
-              const res = await callHost('sync-plugin', {
+              const res = await callHost(info.direction === 'pull' ? 'pull-plugin' : 'sync-plugin', {
                 host: info.host,
                 pluginName: info.pluginName,
                 force: true,

@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { createServer as createNetServer } from 'node:net'
+import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { AskpassCoordinator } from './askpass-server.js'
@@ -15,6 +16,8 @@ import {
   comparePluginVersions,
   listLocalPlugins,
   packLocalPluginDirectory,
+  readLocalProfileDependency,
+  unpackPluginArchive,
 } from './plugin-sync.js'
 import { buildKillRemotePortScript, buildRemoteBootstrapScript, EVENT_PREFIX } from './remote-script.js'
 import {
@@ -164,6 +167,29 @@ export function validateHostConfigInput(input = {}) {
   return next
 }
 
+/**
+ * Validate a ChangeResult returned by the local DSH PluginManager service.
+ * @param {any} res
+ * @param {string} method
+ * @param {string} pkgName
+ */
+export function expectLocalPluginManagerResult(res, method, pkgName) {
+  if (!res || typeof res !== 'object') {
+    throw new Error(`Local PluginManager ${method} returned no result for "${pkgName}".`)
+  }
+  if (res.application === 'failed' || res.application === 'cancelled') {
+    if (res.error?.code === 'stop-profile') {
+      throw new Error(`Local DSH runs without hot reload (HMR), so its PluginManager cannot replace the running bundle "${pkgName}". Remove it from the Plugins page and restart, then sync again.`)
+    }
+    const pending = Array.isArray(res.pendingBuilds) && res.pendingBuilds.length > 0
+      ? ` Pending build scripts need approval on the Plugins page: ${res.pendingBuilds.join(', ')}.`
+      : ''
+    const detail = res.packageResult?.output || res.error?.diagnostic || res.error?.code || ''
+    throw new Error(`Local PluginManager ${method} failed for "${pkgName}".${pending}${detail ? ` ${String(detail).trim().slice(0, 600)}` : ''}`)
+  }
+  return res
+}
+
 export class RemoteConnectionManager {
   /**
    * @param {object} [options]
@@ -191,6 +217,8 @@ export class RemoteConnectionManager {
     this.onSaveWorkspace = options.onSaveWorkspace ?? (async () => {})
     this.onSaveWorkspaceOrder = options.onSaveWorkspaceOrder ?? (async () => {})
     this.openBrowser = options.openBrowser ?? openUrlInDefaultBrowser
+    /** Local DSH `pluginManager` service, attached by the Host entry when available. */
+    this.localPluginManager = options.localPluginManager ?? null
     this.spawnProcess = options.spawnProcess ?? spawn
     this.dshStartupTimeoutMs = Number.isFinite(options.dshStartupTimeoutMs) && options.dshStartupTimeoutMs > 0
       ? options.dshStartupTimeoutMs
@@ -609,6 +637,11 @@ export class RemoteConnectionManager {
         }, 300).unref?.()
         return
       }
+      if (ev.type === 'rpc_chunk' && ev.id && typeof ev.data === 'string') {
+        const pending = session.pendingRpcs.get(ev.id)
+        if (pending && Array.isArray(pending.chunks)) pending.chunks.push(ev.data)
+        return
+      }
       if (ev.type === 'rpc_result' && ev.id) {
         const pending = session.pendingRpcs.get(ev.id)
         if (pending) {
@@ -916,9 +949,11 @@ export class RemoteConnectionManager {
    * @param {object} [params]
    * @param {string | null} [base64Payload]
    * @param {number} [timeoutMs]
+   * @param {{ withPayload?: boolean }} [options] With `withPayload`, resolves to `{ value, payload }` where
+   *   `payload` joins the base64 `rpc_chunk` events the supervisor streamed before its result.
    * @returns {Promise<any>}
    */
-  _sendSessionRpc(session, method, params = {}, base64Payload = null, timeoutMs = 300_000) {
+  _sendSessionRpc(session, method, params = {}, base64Payload = null, timeoutMs = 300_000, options = {}) {
     if (!session || session.status !== 'connected' || !session.child || session.child.killed || !session.child.stdin?.writable) {
       return Promise.reject(new Error(`Host "${session?.host || ''}" does not have an active SSH control channel.`))
     }
@@ -930,7 +965,11 @@ export class RemoteConnectionManager {
         reject(new Error(`Remote operation "${method}" timed out after ${Math.round(timeoutMs / 1000)}s`))
       }, timeoutMs)
 
-      session.pendingRpcs.set(id, { resolve, reject, timer })
+      const entry = { resolve, reject, timer, chunks: [] }
+      if (options.withPayload) {
+        entry.resolve = (value) => resolve({ value, payload: entry.chunks.join('') })
+      }
+      session.pendingRpcs.set(id, entry)
 
       try {
         if (typeof base64Payload === 'string' && base64Payload.length > 0) {
@@ -996,12 +1035,13 @@ export class RemoteConnectionManager {
       ? checkResult.remoteVersion.trim()
       : null
 
-    // Step 2: Compare versions if already installed on remote
+    // Step 2: Compare versions if already installed on remote. Any version difference asks first.
     if (remoteInstalled && remoteVersion !== null) {
       const cmp = comparePluginVersions(remoteVersion, localPlugin.version)
-      if (cmp > 0 && !force) {
+      if (cmp !== 0 && !force) {
         return {
           status: 'confirm_required',
+          direction: 'push',
           host: hostKey,
           profile: remoteProfile,
           pluginName: localPlugin.name,
@@ -1009,6 +1049,7 @@ export class RemoteConnectionManager {
           sourceKind: localPlugin.sourceKind,
           localVersion: localPlugin.version,
           remoteVersion,
+          remoteNewer: cmp > 0,
         }
       }
     }
@@ -1046,6 +1087,7 @@ export class RemoteConnectionManager {
 
     return {
       status: 'synced',
+      direction: 'push',
       host: hostKey,
       profile: remoteProfile,
       pluginName: localPlugin.name,
@@ -1056,6 +1098,132 @@ export class RemoteConnectionManager {
       previousRemoteVersion: remoteVersion,
       reinstalled: remoteInstalled,
       restartRequired: Boolean(syncedResult?.restartRequired),
+    }
+  }
+
+  /**
+   * Install a plugin that exists on a connected remote host into the local profile, keeping its
+   * install protocol (`npm` / `github` / `local`). Uses the local DSH PluginManager service only.
+   *
+   * - Not installed locally: installs directly.
+   * - Installed locally with a different version: returns `{ status: 'confirm_required', direction: 'pull' }`
+   *   unless `force === true`, in which case the local copy is removed and the remote version installed.
+   * - Same version: removed and reinstalled from the remote source.
+   *
+   * @param {string} host
+   * @param {object} options
+   * @param {string} options.pluginName
+   * @param {boolean} [options.force=false]
+   */
+  async syncPluginFromHost(host, options = {}) {
+    const hostKey = validateHostAlias(host)
+    const pluginName = String(options.pluginName || '').trim()
+    const force = options.force === true
+    if (!pluginName) throw new Error('Plugin name is required.')
+    if (pluginName === 'dsh-remote-ssh-connect') {
+      throw new Error('dsh-remote-ssh-connect cannot replace itself from a remote host.')
+    }
+
+    const sess = this.sessions.get(hostKey)
+    if (!sess || sess.status !== 'connected') {
+      throw new Error(`Host "${hostKey}" must be connected before syncing plugins.`)
+    }
+    const pm = this.localPluginManager
+    if (!pm || typeof pm.installBundle !== 'function' || typeof pm.removeBundle !== 'function') {
+      throw new Error('The local DSH PluginManager service is not available in this profile.')
+    }
+
+    const remoteProfile = sess.activeProfile || 'web'
+    const remoteList = await this._sendSessionRpc(sess, 'list_plugins', {}, null, 15_000)
+    const remotePlugin = (Array.isArray(remoteList?.plugins) ? remoteList.plugins : [])
+      .find((p) => p.name === pluginName)
+    if (!remotePlugin) {
+      throw new Error(`Plugin "${pluginName}" is not installed on host "${hostKey}".`)
+    }
+
+    const local = readLocalProfileDependency(pluginName, {
+      profileDir: this.localProfileDir,
+      homeDir: this.homeDir,
+    })
+    const remoteVersion = remotePlugin.version || null
+    if (local.installed && !force && local.version && remoteVersion &&
+      comparePluginVersions(local.version, remoteVersion) !== 0) {
+      return {
+        status: 'confirm_required',
+        direction: 'pull',
+        host: hostKey,
+        profile: remoteProfile,
+        pluginName,
+        pluginTitle: remotePlugin.title,
+        sourceKind: remotePlugin.sourceKind || 'npm',
+        localVersion: local.version,
+        remoteVersion,
+        remoteNewer: comparePluginVersions(remoteVersion, local.version) > 0,
+      }
+    }
+
+    // Read the remote install source; local-source plugins arrive as a packed archive.
+    const exported = await this._sendSessionRpc(
+      sess,
+      'export_plugin',
+      { packageName: pluginName },
+      null,
+      300_000,
+      { withPayload: true },
+    )
+    const info = exported.value || {}
+    const sourceKind = info.sourceKind || 'npm'
+    let spec = String(info.installSpec || '')
+
+    // Materialize local-source files before removing the existing local copy.
+    if (sourceKind === 'local') {
+      if (!exported.payload) throw new Error(`Empty payload received for remote plugin "${pluginName}".`)
+      const safeSlug = pluginName.replace(/[^A-Za-z0-9._-]/g, '_')
+      const destDir = join(this.homeDir ?? homedir(), '.dsh-remote-ssh-connect', 'pulled-plugins', safeSlug)
+      const { manifest } = await unpackPluginArchive(Buffer.from(exported.payload, 'base64'), destDir)
+      if (!manifest || manifest.name !== pluginName) {
+        throw new Error(`The archive received for "${pluginName}" does not contain its package.json.`)
+      }
+      const hasDeps = Object.keys(manifest.dependencies ?? {}).length > 0 ||
+        Object.keys(manifest.optionalDependencies ?? {}).length > 0
+      // link: does not install a directory's own dependencies; file: lets the local PluginManager install them.
+      const prefix = info.localLinkPrefix === 'link' && !hasDeps ? 'link' : 'file'
+      spec = `${prefix}:${destDir}`
+    }
+    if (!spec) throw new Error(`Host "${hostKey}" did not report an install source for "${pluginName}".`)
+
+    let restartRequired = false
+    if (local.installed) {
+      const removed = expectLocalPluginManagerResult(await pm.removeBundle(pluginName), 'removeBundle', pluginName)
+      if (removed.application === 'restart-required') restartRequired = true
+    }
+    const installed = expectLocalPluginManagerResult(
+      await pm.installBundle(spec, {
+        enabled: true,
+        ...(sourceKind === 'npm' ? { saveExact: true } : {}),
+      }),
+      'installBundle',
+      pluginName,
+    )
+    if (installed.application === 'restart-required') restartRequired = true
+
+    const after = readLocalProfileDependency(pluginName, {
+      profileDir: this.localProfileDir,
+      homeDir: this.homeDir,
+    })
+    return {
+      status: 'synced',
+      direction: 'pull',
+      host: hostKey,
+      profile: remoteProfile,
+      pluginName,
+      pluginTitle: remotePlugin.title,
+      sourceKind,
+      remoteVersion,
+      installedVersion: after.version || installed.version || remoteVersion,
+      previousLocalVersion: local.version,
+      reinstalled: local.installed,
+      restartRequired,
     }
   }
 

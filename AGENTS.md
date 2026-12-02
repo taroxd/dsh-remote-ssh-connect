@@ -31,11 +31,16 @@
 3. **Plugin Difference Hints**:
    - `HostCard` displays local vs. remote plugin differences in `.dsh-rc-diff-box` with a Collapse/Expand toggle.
    - The collapsed state is persisted long-term in both `localStorage` (`dsh.remoteSshConnect.collapsedPluginDiffs.v1`) and the Host `storageDomain` (`host_configs[host].pluginDiffCollapsed`).
+   - Every entry is clickable: `missingOnRemote` pushes (`/sync-plugin`), `missingOnLocal` pulls (`/pull-plugin`), and `versionMismatches` offer both directions. Whenever the target side already has the same package at a different version, the Host returns `confirm_required` (with `direction: 'push' | 'pull'`) and `PluginOverwriteModal` asks before `force: true` is sent.
 
-4. **SSH Authentication Modal**:
+4. **Pulling Remote Plugins Locally**:
+   - `syncPluginFromHost` asks the supervisor for `export_plugin` (read-only on the remote). npm plugins install as `name@version` with `saveExact`, GitHub plugins keep their recorded spec, and local-source plugins are packed from the installed directory and streamed back as `rpc_chunk` events before the `rpc_result`, then unpacked to `~/.dsh-remote-ssh-connect/pulled-plugins/<slug>` on the local machine.
+   - Local installation and removal go only through the local DSH `pluginManager` service (`removeBundle` / `installBundle`); no local profile files are edited and no build scripts are auto-approved. `dsh-remote-ssh-connect` itself is never pulled.
+
+5. **SSH Authentication Modal**:
    - Secret inputs (`password`, `passphrase`) render an inline eye toggle button (`.dsh-rc-eye-btn`) on the right side of the input (`EyeClosedIcon` when hidden, `EyeOpenIcon` when revealed). Plain-text prompts (`otp`, `confirm`) omit the toggle.
 
-5. **Remote Host Side Effects (keep them minimal)**:
+6. **Remote Host Side Effects (keep them minimal)**:
    - Plugin sync removes and installs bundles only through the remote DSH's live PluginManager (`removeBundle` / `installBundle`) driven by the supervisor. It never edits the remote profile `package.json`, never writes `.npmrc` or `pnpm-workspace.yaml`, never auto-approves build scripts (`approvedBuilds` / `dangerouslyAllowAllBuilds`), and never restarts the remote DSH. A `restart-required` outcome is reported to the user; failures (including pending build approvals) surface as errors.
    - Local plugins keep their local install protocol on the remote (`link:` stays `link:`, `file:` stays `file:`). For `link:` directories with dependencies, the supervisor runs `pnpm install --prod --ignore-scripts` inside the synced copy, because `link:` does not install the target's own dependencies.
    - The packed plugin archive contains the plugin's files only; nothing is injected.
@@ -44,7 +49,7 @@
    - Terminating a remote port occupant targets only the process currently listening on that port (`ss` / `lsof` / `fuser`); no PID files are written or trusted.
    - SSH host key checking follows the user's own `~/.ssh/config`; the plugin does not override `StrictHostKeyChecking`.
 
-6. **Code & Documentation Language Policy**:
+7. **Code & Documentation Language Policy**:
    - All source code comments, commit messages, `README.md`, `AGENTS.md`, and `docs/DETAIL.md` must be written strictly in English (no Chinese characters).
    - Chinese text is only permitted in localized UI dictionaries (`zh` in `client.js`, `locale/zh.json`, `docs/DETAIL.zh.md`, and prompt-classification regexes in `src/askpass-server.js`).
 

@@ -661,6 +661,71 @@ function detectPortOccupant(port) {
     return { plugins };
   }
 
+  function packPluginDirectory(rootDir) {
+    const skipDirs = new Set(['.git', '.git-backup', 'node_modules', '.pnpm-store', '.npm-cache', '.tmp', 'tmp', '.dev', '.plugin-manager', 'coverage']);
+    const files = [];
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (!skipDirs.has(entry.name)) walk(full);
+          continue;
+        }
+        if (!entry.isFile()) continue;
+        const n = entry.name;
+        if (n === '.DS_Store' || n === 'Thumbs.db' || n.endsWith('.log') || n.endsWith('.tgz') || n.endsWith('.tar.gz')) continue;
+        const st = fs.statSync(full);
+        files.push({
+          path: path.relative(rootDir, full).split(path.sep).join('/'),
+          mode: st.mode & 0o777,
+          data: fs.readFileSync(full).toString('base64'),
+        });
+      }
+    };
+    walk(rootDir);
+    return zlib.gzipSync(Buffer.from(JSON.stringify({ version: 1, files }), 'utf8'));
+  }
+
+  // Describe how a remote plugin can be reinstalled elsewhere. Read-only: local-source plugins are
+  // packed from their installed directory and streamed back as rpc_chunk events before the result.
+  function handleExportPlugin(reqId, params) {
+    const pkgName = String(params && params.packageName ? params.packageName : '');
+    const info = handleCheckPlugin({ packageName: pkgName });
+    if (!info.installed) {
+      throw new Error('Plugin ' + pkgName + ' is not installed on the remote profile.');
+    }
+    const spec = String(info.recordedSpec || '').trim();
+    const sourceKind = info.remoteSourceKind || 'npm';
+    const version = info.remoteVersion || null;
+    const base = { packageName: pkgName, version, sourceKind };
+    if (sourceKind === 'github') {
+      return { ...base, installSpec: spec.replace(/^((?:git\\+)?https?:\\/\\/)[^/]*@/i, '$1') };
+    }
+    if (sourceKind === 'local') {
+      const installedDir = path.join(profileDir, 'node_modules', ...pkgName.split('/'));
+      if (!fs.existsSync(path.join(installedDir, 'package.json'))) {
+        throw new Error('Installed files of remote plugin ' + pkgName + ' were not found.');
+      }
+      const b64 = packPluginDirectory(fs.realpathSync(installedDir)).toString('base64');
+      const CHUNK = 32768;
+      let payloadChunks = 0;
+      for (let offset = 0; offset < b64.length; offset += CHUNK) {
+        emit({ type: 'rpc_chunk', id: reqId, data: b64.slice(offset, offset + CHUNK) });
+        payloadChunks += 1;
+      }
+      return {
+        ...base,
+        localLinkPrefix: /^link:/i.test(spec) ? 'link' : 'file',
+        payloadChunks,
+      };
+    }
+    const npmRange = spec.replace(/^npm:/i, '');
+    return {
+      ...base,
+      installSpec: version ? pkgName + '@' + version : (npmRange ? pkgName + '@' + npmRange : pkgName),
+    };
+  }
+
   async function handleInstallPlugin(reqId, params) {
     const pkgName = String(params.packageName || '');
     const sourceKind = String(params.sourceKind || 'npm');
@@ -868,6 +933,9 @@ function detectPortOccupant(port) {
         }
         if (req.method === 'install_plugin') {
           return await handleInstallPlugin(req.id, req.params || {});
+        }
+        if (req.method === 'export_plugin') {
+          return handleExportPlugin(req.id, req.params || {});
         }
         throw new Error('Unknown RPC method: ' + String(req.method));
       }).then(

@@ -221,15 +221,31 @@ export function describeToolApproval(args) {
       const plugin = typeof args?.pluginName === 'string' ? args.pluginName : '?'
       const force = args?.force === true
       return {
-        reason: `remote_ssh_connect: install local plugin "${plugin}" on host "${host}"${force ? ', overwriting a higher remote version' : ''}`,
+        reason: `remote_ssh_connect: install local plugin "${plugin}" on host "${host}"${force ? ', replacing a different remote version' : ''}`,
         displayReason: force
           ? {
-            en: `Install plugin "${plugin}" on remote host "${host}", overwriting its higher remote version`,
-            zh: `将插件“${plugin}”安装到远程主机“${host}”，并覆盖远端更高的版本`,
+            en: `Install plugin "${plugin}" on remote host "${host}", replacing its different remote version`,
+            zh: `将插件“${plugin}”安装到远程主机“${host}”，并替换远端不同版本`,
           }
           : {
             en: `Install plugin "${plugin}" on remote host "${host}"`,
             zh: `将插件“${plugin}”安装到远程主机“${host}”`,
+          },
+      }
+    }
+    case 'pull_plugin': {
+      const plugin = typeof args?.pluginName === 'string' ? args.pluginName : '?'
+      const force = args?.force === true
+      return {
+        reason: `remote_ssh_connect: install plugin "${plugin}" from host "${host}" into the local profile${force ? ', replacing a different local version' : ''}`,
+        displayReason: force
+          ? {
+            en: `Install plugin "${plugin}" from remote host "${host}" into the local profile, replacing its different local version`,
+            zh: `将远程主机“${host}”上的插件“${plugin}”安装到本地，并替换本地不同版本`,
+          }
+          : {
+            en: `Install plugin "${plugin}" from remote host "${host}" into the local profile`,
+            zh: `将远程主机“${host}”上的插件“${plugin}”安装到本地`,
           },
       }
     }
@@ -309,7 +325,7 @@ export function registerAgentTool(ctx, manager) {
   ctx.inject(['tools'], (scope) => {
     scope.effect(() => scope.tools.register({
       name: TOOL_NAME,
-      description: 'Manage SSH remote DSH connections configured in ~/.ssh/config: list hosts and their connection statuses, configure per-host remotePort/localPort/profile, connect or disconnect a host, open a connected remote DSH in the default browser, terminate a conflicting process occupying the remote port, sync a local plugin to a connected remote host, or list/sync/remove remote workspaces. Every action other than the list_*/get_status reads asks the user for approval before it runs. Interactive password/OTP entry remains user-only in the SSH Connections UI.',
+      description: 'Manage SSH remote DSH connections configured in ~/.ssh/config: list hosts and their connection statuses, configure per-host remotePort/localPort/profile, connect or disconnect a host, open a connected remote DSH in the default browser, terminate a conflicting process occupying the remote port, sync a local plugin to a connected remote host or pull a remote plugin into the local profile, or list/sync/remove remote workspaces. Every action other than the list_*/get_status reads asks the user for approval before it runs. Interactive password/OTP entry remains user-only in the SSH Connections UI.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -327,6 +343,7 @@ export function registerAgentTool(ctx, manager) {
               'kill_remote_port',
               'list_local_plugins',
               'sync_plugin',
+              'pull_plugin',
               'list_remote_workspaces',
               'sync_workspace',
               'remove_workspace',
@@ -340,11 +357,11 @@ export function registerAgentTool(ctx, manager) {
           },
           pluginName: {
             type: 'string',
-            description: 'For sync_plugin: exact package name of the local plugin to synchronize to the remote host.',
+            description: 'For sync_plugin: exact package name of the local plugin to install on the remote host. For pull_plugin: exact package name of the remote plugin to install locally.',
           },
           force: {
             type: 'boolean',
-            description: 'For sync_plugin: overwrite a higher remote plugin version. The approval prompt states the overwrite; set it only when the user asked for it.',
+            description: 'For sync_plugin / pull_plugin: replace an installed copy whose version differs on the target side. The approval prompt states the replacement; set it only when the user asked for it.',
           },
           remoteWorkspaceId: {
             type: 'string',
@@ -445,6 +462,15 @@ export function registerAgentTool(ctx, manager) {
             if (!args?.host) throw new Error('Parameter "host" is required for sync_plugin')
             if (!args?.pluginName) throw new Error('Parameter "pluginName" is required for sync_plugin')
             const res = await manager.syncPluginToHost(args.host, {
+              pluginName: args.pluginName,
+              force: args.force === true,
+            })
+            return JSON.stringify(res, null, 2)
+          }
+          case 'pull_plugin': {
+            if (!args?.host) throw new Error('Parameter "host" is required for pull_plugin')
+            if (!args?.pluginName) throw new Error('Parameter "pluginName" is required for pull_plugin')
+            const res = await manager.syncPluginFromHost(args.host, {
               pluginName: args.pluginName,
               force: args.force === true,
             })
@@ -566,6 +592,16 @@ export function apply(ctx, config = {}) {
 
   registerGatewayFederation(ctx, manager)
 
+  // The local PluginManager installs plugins pulled from a remote host.
+  ctx.inject(['pluginManager'], (scope) => {
+    scope.effect(() => {
+      manager.localPluginManager = scope.pluginManager
+      return () => {
+        if (manager.localPluginManager === scope.pluginManager) manager.localPluginManager = null
+      }
+    }, 'remote-ssh-connect: local pluginManager')
+  })
+
   registerRoute(ctx, 'list', () => manager.listHosts())
   registerRoute(ctx, 'status', (body) => manager.getHostStatus(body.host))
   registerRoute(ctx, 'configure', async (body) => {
@@ -585,6 +621,10 @@ export function apply(ctx, config = {}) {
   }))
   registerRoute(ctx, 'local-plugins', () => manager.listLocalPlugins())
   registerRoute(ctx, 'sync-plugin', (body) => manager.syncPluginToHost(body.host, {
+    pluginName: body.pluginName,
+    force: Boolean(body.force),
+  }))
+  registerRoute(ctx, 'pull-plugin', (body) => manager.syncPluginFromHost(body.host, {
     pluginName: body.pluginName,
     force: Boolean(body.force),
   }))
@@ -657,4 +697,6 @@ export {
   classifyInstallSource,
   listLocalPlugins,
   packLocalPluginDirectory,
+  readLocalProfileDependency,
+  unpackPluginArchive,
 } from './src/plugin-sync.js'

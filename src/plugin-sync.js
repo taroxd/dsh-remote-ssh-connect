@@ -1,10 +1,10 @@
 // Local plugin discovery and packing for remote plugin synchronization (npm / GitHub / local source).
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join, relative, resolve } from 'node:path'
-import { gzipSync } from 'node:zlib'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { gunzipSync, gzipSync } from 'node:zlib'
 
 const BUILTIN_BUNDLES = new Set([
   '@deepseek-ai/dsh-base',
@@ -290,6 +290,39 @@ export async function listLocalPlugins(options = {}) {
   return { profileDir, plugins }
 }
 
+/**
+ * Report whether the local profile declares a package and which version is installed.
+ * Unlike `listLocalPlugins`, this includes packages that are not DSH bundles.
+ * @param {string} pkgName
+ * @param {object} [options]
+ * @param {string} [options.profileDir]
+ * @param {string} [options.homeDir]
+ * @returns {{ installed: boolean, version: string | null, recordedSpec: string | null }}
+ */
+export function readLocalProfileDependency(pkgName, options = {}) {
+  const profileDir = resolveLocalProfileDir(options)
+  const profileManifest = readJsonSafe(join(profileDir, 'package.json'))
+  const recordedSpec = typeof profileManifest?.dependencies?.[pkgName] === 'string'
+    ? profileManifest.dependencies[pkgName]
+    : null
+  let version = null
+  const candidates = [join(profileDir, 'node_modules', ...pkgName.split('/'))]
+  if (recordedSpec) {
+    const src = classifyInstallSource(pkgName, recordedSpec, profileDir)
+    if (src.sourceKind === 'local' && src.localSubkind === 'directory' && src.localPath) {
+      candidates.unshift(src.localPath)
+    }
+  }
+  for (const dir of candidates) {
+    const m = readJsonSafe(join(dir, 'package.json'))
+    if (m && typeof m.version === 'string' && m.version.trim() !== '') {
+      version = m.version.trim()
+      break
+    }
+  }
+  return { installed: recordedSpec !== null, version, recordedSpec }
+}
+
 const IGNORED_DIRS = new Set([
   '.git',
   '.git-backup',
@@ -337,4 +370,31 @@ export async function packLocalPluginDirectory(rootDir) {
   await walk(rootDir)
   const payload = JSON.stringify({ version: 1, files })
   return gzipSync(Buffer.from(payload, 'utf8'))
+}
+
+/**
+ * Unpack an archive produced by `packLocalPluginDirectory` (or the remote supervisor's equivalent)
+ * into `destDir`. The destination is replaced; entries escaping `destDir` are skipped.
+ * @param {Buffer} archive
+ * @param {string} destDir
+ * @returns {Promise<{ fileCount: number, manifest: object | null }>}
+ */
+export async function unpackPluginArchive(archive, destDir) {
+  const parsed = JSON.parse(gunzipSync(archive).toString('utf8'))
+  const root = resolve(destDir)
+  await rm(root, { recursive: true, force: true })
+  await mkdir(root, { recursive: true })
+  let fileCount = 0
+  for (const entry of Array.isArray(parsed?.files) ? parsed.files : []) {
+    const rel = String(entry?.path ?? '').replace(/^\/+/, '')
+    if (!rel || rel.split('/').includes('..')) continue
+    const fullPath = resolve(root, ...rel.split('/'))
+    if (fullPath === root || !fullPath.startsWith(root + sep)) continue
+    await mkdir(dirname(fullPath), { recursive: true })
+    await writeFile(fullPath, Buffer.from(String(entry.data ?? ''), 'base64'), {
+      mode: Number.isInteger(entry.mode) && entry.mode > 0 ? entry.mode : 0o644,
+    })
+    fileCount += 1
+  }
+  return { fileCount, manifest: readJsonSafe(join(root, 'package.json')) }
 }

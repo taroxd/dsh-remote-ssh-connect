@@ -1,6 +1,7 @@
 // Unit and integration tests for dsh-remote-ssh-connect using strictly synthetic RFC 5737 test fixtures.
 
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -213,6 +214,8 @@ Match host 203.0.113.*
 
     const { Script } = await import('node:vm')
     assert.doesNotThrow(() => new Script(supervisorJs), 'supervisorJs must be valid JavaScript syntax')
+    assert.ok(supervisorJs.includes("req.method === 'export_plugin'"), 'supervisor answers export_plugin')
+    assert.ok(supervisorJs.includes("type: 'rpc_chunk'"), 'supervisor streams exported archives as rpc_chunk events')
     // Without HMR the remote PluginManager answers `stop-profile`; the supervisor must explain it.
     assert.ok(supervisorJs.includes("/^hmr \\(@deepseek-ai\\/dsh-hmr\\):/"), 'supervisor records dsh-hmr activation failures')
     assert.ok(supervisorJs.includes("code === 'stop-profile'"))
@@ -814,6 +817,42 @@ Match host 203.0.113.*
                     remoteSourceKind: st.remoteSourceKind ?? null,
                   },
                 })}\n`)
+              } else if (req.method === 'list_plugins') {
+                child.stdout.write(`${EVENT_PREFIX}${JSON.stringify({
+                  type: 'rpc_result',
+                  id: req.id,
+                  ok: true,
+                  value: {
+                    plugins: [
+                      { name: 'remote-npm-only', version: '4.0.0', title: { zh: 'r', en: 'r' }, sourceKind: 'npm' },
+                      { name: 'remote-local-only', version: '0.3.0', title: { zh: 'l', en: 'l' }, sourceKind: 'local' },
+                      { name: 'demo-npm-bundle', version: '2.5.0', title: { zh: 'd', en: 'd' }, sourceKind: 'npm' },
+                    ],
+                  },
+                })}\n`)
+              } else if (req.method === 'export_plugin') {
+                const pkgName = req.params.packageName
+                const send = (value) => child.stdout.write(`${EVENT_PREFIX}${JSON.stringify({ type: 'rpc_result', id: req.id, ok: true, value })}\n`)
+                if (pkgName === 'remote-local-only') {
+                  void (async () => {
+                    const { gzipSync } = await import('node:zlib')
+                    const archive = gzipSync(Buffer.from(JSON.stringify({
+                      version: 1,
+                      files: [
+                        { path: 'package.json', mode: 0o644, data: Buffer.from(JSON.stringify({ name: 'remote-local-only', version: '0.3.0', dsh: { bundle: { patch: './cordis.patch.yml' } } })).toString('base64') },
+                        { path: '../escape.txt', mode: 0o644, data: Buffer.from('x').toString('base64') },
+                      ],
+                    }))).toString('base64')
+                    const half = Math.ceil(archive.length / 2)
+                    for (const part of [archive.slice(0, half), archive.slice(half)]) {
+                      child.stdout.write(`${EVENT_PREFIX}${JSON.stringify({ type: 'rpc_chunk', id: req.id, data: part })}\n`)
+                    }
+                    send({ packageName: pkgName, version: '0.3.0', sourceKind: 'local', localLinkPrefix: 'link', payloadChunks: 2 })
+                  })()
+                } else {
+                  const st = { 'remote-npm-only': '4.0.0', 'demo-npm-bundle': '2.5.0' }[pkgName]
+                  send({ packageName: pkgName, version: st, sourceKind: 'npm', installSpec: `${pkgName}@${st}` })
+                }
               } else if (req.method === 'install_plugin') {
                 const rawB64 = (chunksById.get(req.id) || []).join('')
                 chunksById.delete(req.id)
@@ -845,6 +884,7 @@ Match host 203.0.113.*
 
       const manager = new RemoteConnectionManager({
         sshConfigPath,
+        homeDir: tmpRoot,
         localProfileDir: profileDir,
         dshVersion: '0.2.2-rc.3',
         spawnProcess: mockSpawn,
@@ -856,8 +896,13 @@ Match host 203.0.113.*
         assert.equal(sshSpawnCount, 1, 'Only 1 SSH connection should be opened')
 
         // Case A: Installed on remote from npm (v1.0.0) while local is local directory source (v1.2.0) ->
-        // streams the local archive and asks the supervisor to reinstall it through the remote PluginManager
-        const resLocal = await manager.syncPluginToHost('sync-box', { pluginName: 'my-local-bundle' })
+        // any version difference asks first; after confirmation the local archive is streamed and reinstalled
+        const resLocalAsk = await manager.syncPluginToHost('sync-box', { pluginName: 'my-local-bundle' })
+        assert.equal(resLocalAsk.status, 'confirm_required')
+        assert.equal(resLocalAsk.direction, 'push')
+        assert.equal(resLocalAsk.remoteNewer, false)
+        assert.equal(installCalls.length, 0, 'Must not install before user confirms a version change')
+        const resLocal = await manager.syncPluginToHost('sync-box', { pluginName: 'my-local-bundle', force: true })
         assert.equal(resLocal.status, 'synced')
         assert.equal(resLocal.sourceKind, 'local')
         assert.equal(resLocal.reinstalled, true)
@@ -866,8 +911,10 @@ Match host 203.0.113.*
         assert.equal(installCalls.at(-1).localLinkPrefix, 'link', 'Local link: plugins must be installed on the remote with link:')
         assert.equal(remoteRpcCalls.length, 0, 'The local host must not call the remote PluginManager directly')
 
-        // Case B: Installed on remote with version 1.9.0 <= local 2.0.0 -> deletes & reinstalls directly without confirmation
-        const resNpm = await manager.syncPluginToHost('sync-box', { pluginName: 'demo-npm-bundle' })
+        // Case B: Installed on remote with version 1.9.0 != local 2.0.0 -> confirmation, then reinstall
+        const resNpmAsk = await manager.syncPluginToHost('sync-box', { pluginName: 'demo-npm-bundle' })
+        assert.equal(resNpmAsk.status, 'confirm_required')
+        const resNpm = await manager.syncPluginToHost('sync-box', { pluginName: 'demo-npm-bundle', force: true })
         assert.equal(resNpm.status, 'synced')
         assert.equal(resNpm.sourceKind, 'npm')
         assert.equal(resNpm.reinstalled, true)
@@ -886,6 +933,71 @@ Match host 203.0.113.*
         assert.equal(resGhForce.reinstalled, true)
         assert.equal(resGhForce.previousRemoteVersion, '3.0.0')
         assert.equal(installCalls.some((c) => c.pkgName === 'demo-gh-bundle' && c.reinstall === true), true)
+
+        // Pull direction: remote plugins are installed locally through the local PluginManager service
+        const localPmCalls = []
+        await assert.rejects(
+          manager.syncPluginFromHost('sync-box', { pluginName: 'remote-npm-only' }),
+          /PluginManager service is not available/,
+        )
+        manager.localPluginManager = {
+          async removeBundle(name) {
+            localPmCalls.push({ method: 'removeBundle', name })
+            return { changed: true, application: 'applied' }
+          },
+          async installBundle(spec, options) {
+            localPmCalls.push({ method: 'installBundle', spec, options })
+            return { changed: true, application: 'applied' }
+          },
+        }
+
+        // Not installed locally -> installs directly with an exact npm spec
+        const pullNpm = await manager.syncPluginFromHost('sync-box', { pluginName: 'remote-npm-only' })
+        assert.equal(pullNpm.status, 'synced')
+        assert.equal(pullNpm.direction, 'pull')
+        assert.equal(pullNpm.reinstalled, false)
+        assert.deepEqual(localPmCalls, [
+          { method: 'installBundle', spec: 'remote-npm-only@4.0.0', options: { enabled: true, saveExact: true } },
+        ])
+
+        // Local-source remote plugin -> archive streamed back in chunks and unpacked under homeDir
+        localPmCalls.length = 0
+        const pullLocal = await manager.syncPluginFromHost('sync-box', { pluginName: 'remote-local-only' })
+        assert.equal(pullLocal.status, 'synced')
+        assert.equal(pullLocal.sourceKind, 'local')
+        const pulledSpec = localPmCalls.at(-1).spec
+        assert.match(pulledSpec, /^link:.*pulled-plugins[\\/]remote-local-only$/)
+        const pulledDir = pulledSpec.slice('link:'.length)
+        assert.equal(JSON.parse(await readFile(join(pulledDir, 'package.json'), 'utf8')).version, '0.3.0')
+        assert.equal(existsSync(join(pulledDir, '..', 'escape.txt')), false, 'Archive entries must not escape the destination')
+
+        // Same name, different version (local 2.0.0 vs remote 2.5.0) -> confirmation first, nothing installed
+        localPmCalls.length = 0
+        const pullAsk = await manager.syncPluginFromHost('sync-box', { pluginName: 'demo-npm-bundle' })
+        assert.equal(pullAsk.status, 'confirm_required')
+        assert.equal(pullAsk.direction, 'pull')
+        assert.equal(pullAsk.localVersion, '2.0.0')
+        assert.equal(pullAsk.remoteVersion, '2.5.0')
+        assert.equal(pullAsk.remoteNewer, true)
+        assert.equal(localPmCalls.length, 0)
+        const pullForce = await manager.syncPluginFromHost('sync-box', { pluginName: 'demo-npm-bundle', force: true })
+        assert.equal(pullForce.status, 'synced')
+        assert.equal(pullForce.reinstalled, true)
+        assert.deepEqual(localPmCalls.map((c) => c.method), ['removeBundle', 'installBundle'])
+
+        // Local PluginManager failures surface as errors
+        manager.localPluginManager = {
+          async removeBundle() { return { application: 'applied' } },
+          async installBundle() { return { application: 'failed', pendingBuilds: ['esbuild'] } },
+        }
+        await assert.rejects(
+          manager.syncPluginFromHost('sync-box', { pluginName: 'remote-npm-only' }),
+          /Pending build scripts need approval.*esbuild/,
+        )
+        await assert.rejects(
+          manager.syncPluginFromHost('sync-box', { pluginName: 'not-on-remote' }),
+          /not installed on host/,
+        )
 
         assert.equal(sshSpawnCount, 1, 'Syncing plugins must reuse existing SSH session and never spawn extra SSH processes')
 
@@ -1589,27 +1701,42 @@ Match host 203.0.113.*
     for (const action of ['list_hosts', 'get_status', 'list_local_plugins', 'list_remote_workspaces', 'list_synced_workspaces']) {
       assert.equal(describeToolApproval({ action }), null, `${action} is read-only`)
     }
-    for (const action of ['kill_remote_port', 'sync_plugin', 'configure_host', 'connect', 'disconnect', 'open_browser', 'sync_workspace', 'remove_workspace', 'unknown_future_action']) {
+    for (const action of ['kill_remote_port', 'sync_plugin', 'pull_plugin', 'configure_host', 'connect', 'disconnect', 'open_browser', 'sync_workspace', 'remove_workspace', 'unknown_future_action']) {
       const approval = describeToolApproval({ action, host: 'box' })
       assert.ok(approval && approval.reason && approval.displayReason.en && approval.displayReason.zh, `${action} requires approval`)
     }
-    assert.match(describeToolApproval({ action: 'sync_plugin', host: 'box', pluginName: 'p', force: true }).displayReason.en, /overwriting/)
+    assert.match(describeToolApproval({ action: 'sync_plugin', host: 'box', pluginName: 'p', force: true }).displayReason.en, /replacing/)
+    assert.match(describeToolApproval({ action: 'pull_plugin', host: 'box', pluginName: 'p', force: true }).displayReason.en, /local profile, replacing/)
 
     // The tools/pre-execute listener returns `ask` for side-effecting calls and delegates otherwise.
     const listeners = []
+    let registeredTool = null
     const fakeCtx = {
       inject(deps, cb) {
         if (deps.length === 1 && deps[0] === 'tools') {
           cb({
             effect: (fn) => fn(),
             on: (name, fn) => { if (name === 'tools/pre-execute') listeners.push(fn); return () => {} },
-            tools: { register: () => () => {} },
+            tools: { register: (def) => { registeredTool = def; return () => {} } },
           })
         }
       },
     }
     registerAgentTool(fakeCtx, {})
     assert.equal(listeners.length, 1)
+
+    // Every declared action is classified on purpose: reads run freely, every write has its own approval text.
+    const readOnlyActions = new Set(['list_hosts', 'get_status', 'list_local_plugins', 'list_remote_workspaces', 'list_synced_workspaces'])
+    const genericReason = describeToolApproval({ action: '__unclassified__' }).displayReason.en
+    for (const action of registeredTool.parameters.properties.action.enum) {
+      const approval = describeToolApproval({ action, host: 'box', pluginName: 'p' })
+      if (readOnlyActions.has(action)) {
+        assert.equal(approval, null, `${action} must run without approval`)
+      } else {
+        assert.ok(approval, `${action} writes state and must ask for approval`)
+        assert.notEqual(approval.displayReason.en.replace(action, '__unclassified__'), genericReason, `${action} needs a dedicated approval description`)
+      }
+    }
     const allow = { kind: 'allow' }
     assert.equal(await listeners[0]({ name: 'remote_ssh_connect', arguments: { action: 'list_hosts' } }, async () => allow), allow)
     assert.equal(await listeners[0]({ name: 'other_tool', arguments: { action: 'kill_remote_port' } }, async () => allow), allow)
