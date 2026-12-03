@@ -42,6 +42,7 @@
 
 6. **Remote Host Side Effects (keep them minimal)**:
    - Plugin sync removes and installs bundles only through the remote DSH's live PluginManager (`removeBundle` / `installBundle`) driven by the supervisor. It never edits the remote profile `package.json`, never writes `.npmrc` or `pnpm-workspace.yaml`, never auto-approves build scripts (`approvedBuilds` / `dangerouslyAllowAllBuilds`), and never restarts the remote DSH. A `restart-required` outcome is reported to the user; failures (including pending build approvals) surface as errors.
+   - The bootstrap script installs pnpm into `~/.dsh-remote-ssh-connect/pnpm` before the DSH child spawns when the host has none, and exports that directory on `PATH`. The remote PluginManager shells out to `pnpm` for every package operation and the child resolves `PATH` at spawn time, so installing pnpm later from the supervisor cannot reach it; the supervisor only diagnoses a missing pnpm.
    - Local plugins keep their local install protocol on the remote (`link:` stays `link:`, `file:` stays `file:`). For `link:` directories with dependencies, the supervisor runs `pnpm install --prod --ignore-scripts` inside the synced copy, because `link:` does not install the target's own dependencies.
    - The packed plugin archive contains the plugin's files only; nothing is injected.
    - The remote DSH child receives the supervisor's environment unchanged (plus `NO_COLOR`); do not inject variables for the benefit of specific third-party plugins. Plugin load-order problems belong in the plugin itself.

@@ -216,6 +216,22 @@ Match host 203.0.113.*
     assert.doesNotThrow(() => new Script(supervisorJs), 'supervisorJs must be valid JavaScript syntax')
     assert.ok(supervisorJs.includes("req.method === 'export_plugin'"), 'supervisor answers export_plugin')
     assert.ok(supervisorJs.includes("type: 'rpc_chunk'"), 'supervisor streams exported archives as rpc_chunk events')
+
+    // The remote DSH's PluginManager shells out to pnpm, so pnpm must exist before the DSH child spawns
+    // with its inherited PATH; installing it later in the supervisor cannot reach that already-spawned child.
+    const pnpmInstallIdx = script.indexOf('"phase":"installing_pnpm"')
+    assert.ok(pnpmInstallIdx > 0, 'bootstrap installs pnpm when the host has none')
+    assert.ok(
+      pnpmInstallIdx < script.indexOf('SUPERVISOR_FILE='),
+      'pnpm is installed before the supervisor (and therefore the DSH child) starts',
+    )
+    assert.ok(
+      script.includes('export PATH="$BASE_DIR/pnpm/bin:$PATH"'),
+      'the DSH child inherits a PATH that resolves the installed pnpm',
+    )
+    assert.equal(supervisorJs.includes('process.env.PATH = path.join(pnpmPrefix'), false,
+      'the supervisor must not mutate PATH for an already-spawned child')
+    assert.ok(supervisorJs.includes('spawn pnpm'), 'a missing pnpm is reported as such, not as a generic failure')
     // Without HMR the remote PluginManager answers `stop-profile`; the supervisor must explain it.
     assert.ok(supervisorJs.includes("/^hmr \\(@deepseek-ai\\/dsh-hmr\\):/"), 'supervisor records dsh-hmr activation failures')
     assert.ok(supervisorJs.includes("code === 'stop-profile'"))

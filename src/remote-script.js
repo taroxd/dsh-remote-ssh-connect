@@ -545,16 +545,16 @@ function detectPortOccupant(port) {
     });
   }
 
-  async function ensureRemotePnpm() {
+  // The remote DSH child resolved its PATH when it was spawned, so installing pnpm here cannot help it.
+  // The bootstrap script installs pnpm before that spawn; this is only a diagnostic for older sessions.
+  async function requireRemotePnpm() {
     const check = await runCommandAsync('sh', ['-c', 'command -v pnpm'], 10_000);
     if (check.status === 0 && check.stdout.trim()) return;
-    const pnpmPrefix = path.join(baseDir, 'pnpm');
-    fs.mkdirSync(pnpmPrefix, { recursive: true });
-    for (const reg of ['https://registry.npmmirror.com/', 'https://registry.npmjs.org/']) {
-      const res = await runCommandAsync('npm', ['install', '--prefix', pnpmPrefix, '-g', 'pnpm', '--registry', reg, '--no-audit', '--no-fund'], 120_000);
-      if (res.status === 0) break;
-    }
-    process.env.PATH = path.join(pnpmPrefix, 'bin') + ':' + (process.env.PATH || '');
+    throw new Error(
+      'pnpm was not found on the remote host, so its PluginManager cannot install or remove plugins.'
+      + ' Disconnect and reconnect the host to let the bootstrap script install pnpm into '
+      + path.join(baseDir, 'pnpm') + ', or install pnpm (>= 9) on the remote PATH yourself.',
+    );
   }
 
   function classifyRecordedSpec(spec) {
@@ -763,6 +763,21 @@ function detectPortOccupant(port) {
       const code = !res.ok
         ? (res.error && res.error.code)
         : (res.value && res.value.application === 'failed' && res.value.error && res.value.error.code);
+      // Every remote PluginManager package operation shells out to pnpm; without it nothing installs.
+      const rawDetail = !res.ok
+        ? String((res.error && (res.error.message || res.error.code)) || '')
+        : String((res.value && (
+          (res.value.packageResult && res.value.packageResult.output)
+          || (res.value.error && (res.value.error.diagnostic || res.value.error.message || res.value.error.code))
+        )) || '');
+      if (/\\bENOENT\\b.*\\bpnpm\\b|spawn pnpm/i.test(rawDetail)) {
+        throw new Error(
+          'pnpm was not found on the remote host, so its PluginManager cannot run ' + method + ' for ' + pkgName + '.'
+          + ' Disconnect and reconnect the host so the bootstrap script installs pnpm into '
+          + path.join(baseDir, 'pnpm') + ', or put pnpm on the remote PATH yourself. Original error: '
+          + rawDetail.trim().slice(0, 300),
+        );
+      }
       if (code === 'stop-profile') {
         // The PluginManager replaces a running bundle only through HMR; without it the bundle stays loaded.
         throw new Error(
@@ -829,7 +844,7 @@ function detectPortOccupant(port) {
               (destPkg.optionalDependencies && Object.keys(destPkg.optionalDependencies).length > 0);
             if (hasDeps && localLinkPrefix !== 'file') {
               // link: does not install a linked directory's own dependencies, so install them in place.
-              await ensureRemotePnpm();
+              await requireRemotePnpm();
               for (const reg of [null, 'https://registry.npmmirror.com/', 'https://registry.npmjs.org/']) {
                 const depRes = await runCommandAsync('pnpm', [
                   '--dir',
@@ -1152,6 +1167,32 @@ fi
 
 NODE_BIN_DIR=$(dirname "$SELECTED_NODE")
 export PATH="$NODE_BIN_DIR:$BASE_DIR/pnpm/bin:$HOME/.local/bin:$PATH"
+
+# The remote DSH's PluginManager runs \`pnpm\` for every plugin operation, and the DSH child inherits
+# this PATH. Install pnpm once into $BASE_DIR/pnpm when the host has none, so that child resolves it.
+# The directory persists across reconnects and is never touched by prune_old_versions.
+if ! command -v pnpm >/dev/null 2>&1; then
+  emit_json '{"type":"phase","phase":"installing_pnpm"}'
+  mkdir -p "$BASE_DIR/pnpm"
+  PNPM_OK=0
+  for REG in "https://registry.npmmirror.com/" "https://registry.npmjs.org/" ""; do
+    if [ -n "$REG" ]; then
+      npm install --prefix "$BASE_DIR/pnpm" -g pnpm --registry "$REG" --no-audit --no-fund >/dev/null 2>"$BASE_DIR/logs/pnpm-install.err" || true
+    else
+      npm install --prefix "$BASE_DIR/pnpm" -g pnpm --no-audit --no-fund >/dev/null 2>"$BASE_DIR/logs/pnpm-install.err" || true
+    fi
+    if [ -x "$BASE_DIR/pnpm/bin/pnpm" ]; then
+      PNPM_OK=1
+      break
+    fi
+  done
+  if [ "$PNPM_OK" = "1" ]; then
+    export PATH="$BASE_DIR/pnpm/bin:$PATH"
+  else
+    PNPM_ERR_TAIL=$(tail -n 3 "$BASE_DIR/logs/pnpm-install.err" 2>/dev/null | tr '\\n\\r\\\\"' '     ' | tr -cd '\\40-\\176' | cut -c1-200 || true)
+    emit_json "{\\"type\\":\\"log\\",\\"stream\\":\\"stderr\\",\\"line\\":\\"Warning: pnpm is not available on the remote host and could not be installed. $PNPM_ERR_TAIL Installing or removing plugins through the remote PluginManager will fail until pnpm is on PATH.\\"}"
+  fi
+fi
 
 prune_old_versions() {
   # Keep at most $MAX_VERSIONS DSH version directories in $BASE_DIR, deleting oldest first.
