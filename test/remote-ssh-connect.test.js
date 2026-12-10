@@ -28,6 +28,7 @@ import {
   RemoteWorkspaceBridge,
   normalizeHostConfig,
   normalizeProjectionFrame,
+  normalizeRemoteDirectoryListing,
   normalizeSyncedWorkspaceRecord,
   openUrlInDefaultBrowser,
   packLocalPluginDirectory,
@@ -1351,6 +1352,36 @@ Match host 203.0.113.*
             const req = args.request ?? args
             remotePromptsReceived.push(req)
             value = { accepted: true }
+          } else if (endpoint === 'directoryPicker/list') {
+            const reqPath = args.path ?? '/home/ubuntu'
+            const crumbs = [
+              { name: '/', path: '/', hidden: false },
+              { name: 'home', path: '/home', hidden: false },
+              { name: 'ubuntu', path: '/home/ubuntu', hidden: false },
+            ]
+            if (reqPath === '/home/ubuntu') {
+              value = {
+                path: '/home/ubuntu',
+                home: '/home/ubuntu',
+                crumbs,
+                entries: [
+                  { name: 'alpha-service', path: '/home/ubuntu/alpha-service', hidden: false },
+                  { name: 'beta-worker', path: '/home/ubuntu/beta-worker', hidden: false },
+                  { name: '.config', path: '/home/ubuntu/.config', hidden: true },
+                ],
+                truncated: false,
+              }
+            } else {
+              value = {
+                path: reqPath,
+                home: '/home/ubuntu',
+                crumbs: [...crumbs, { name: 'alpha-service', path: reqPath, hidden: false }],
+                entries: [{ name: 'src', path: `${reqPath}/src`, hidden: false }],
+                truncated: false,
+              }
+            }
+          } else if (endpoint === 'directoryPicker/createDirectory') {
+            value = `${String(args.path).replace(/\/+$/, '')}/${args.name}`
           } else if (endpoint === 'session/modelCatalog') {
             value = {
               default: { provider: 'remote-provider', model: 'remote-model-v1' },
@@ -1503,6 +1534,76 @@ Match host 203.0.113.*
 
         // Connected state: projected WorkspaceView must expose the remote workspace's sessionIds
         assert.deepEqual(syncRes.view.sessionIds, ['session-remote-1', 'session-remote-2'])
+
+        // 3. Browse remote directories through the remote DSH's browse directory-picker primitives
+        const homeListing = await manager.listRemoteDirectory('ws-box')
+        assert.equal(homeListing.path, '/home/ubuntu')
+        assert.equal(homeListing.home, '/home/ubuntu')
+        assert.deepEqual(
+          homeListing.entries.map((entry) => entry.name),
+          ['alpha-service', 'beta-worker', '.config'],
+        )
+        assert.equal(homeListing.entries.find((entry) => entry.name === '.config').hidden, true)
+        assert.deepEqual(homeListing.crumbs.map((crumb) => crumb.path), ['/', '/home', '/home/ubuntu'])
+        assert.equal(homeListing.truncated, false)
+
+        const nestedListing = await manager.listRemoteDirectory('ws-box', '/home/ubuntu/alpha-service')
+        assert.deepEqual(nestedListing.entries.map((entry) => entry.path), ['/home/ubuntu/alpha-service/src'])
+
+        const createdDir = await manager.createRemoteDirectory('ws-box', '/home/ubuntu', 'gamma-app')
+        assert.equal(createdDir.path, '/home/ubuntu/gamma-app')
+        assert.equal(createdDir.parent, '/home/ubuntu')
+
+        // Native BrowseDirectoryPicker & dsh-workspace preserve leading/trailing whitespace in directory names verbatim
+        const spacedDir = await manager.createRemoteDirectory('ws-box', '/home/ubuntu', ' trailing-space ')
+        assert.equal(spacedDir.path, '/home/ubuntu/ trailing-space ')
+        const spacedListing = await manager.listRemoteDirectory('ws-box', '/home/ubuntu/ trailing-space ')
+        assert.equal(spacedListing.path, '/home/ubuntu/ trailing-space ')
+        assert.deepEqual(
+          normalizeRemoteDirectoryListing({
+            path: '/home/ubuntu/ trailing-space ',
+            home: '/home/ubuntu',
+            entries: [{ name: ' child ', path: '/home/ubuntu/ trailing-space / child ', hidden: false }],
+          }),
+          {
+            path: '/home/ubuntu/ trailing-space ',
+            home: '/home/ubuntu',
+            crumbs: [{ name: '/home/ubuntu/ trailing-space ', path: '/home/ubuntu/ trailing-space ', hidden: false }],
+            entries: [{ name: ' child ', path: '/home/ubuntu/ trailing-space / child ', hidden: false }],
+            truncated: false,
+          },
+        )
+        assert.equal(
+          normalizeSyncedWorkspaceRecord({
+            host: 'ws-box',
+            remoteWorkspaceId: 'ws-spaced',
+            remotePath: '/home/ubuntu/ trailing-space ',
+            title: ' trailing-space ',
+          }).remotePath,
+          '/home/ubuntu/ trailing-space ',
+        )
+
+        // A folder name stays one path segment, and an unconnected host is refused
+        await assert.rejects(
+          () => manager.createRemoteDirectory('ws-box', '/home/ubuntu', 'nested/name'),
+          /single non-blank path segment/,
+        )
+        await assert.rejects(
+          () => manager.listRemoteDirectory('ws-offline'),
+          /must be connected before browsing remote directories/,
+        )
+
+        // Legacy argument envelope and malformed payloads degrade gracefully
+        assert.deepEqual(
+          normalizeRemoteDirectoryListing({ entries: [{ path: '/srv/app' }, null, { name: 'no-path' }], truncated: 'yes' }),
+          {
+            path: '',
+            home: '',
+            crumbs: [],
+            entries: [{ name: 'app', path: '/srv/app', hidden: false }],
+            truncated: true,
+          },
+        )
 
         // Live `session/control` projection frames carry `changes` as `{ key, val }[]` and must be applied by key
         {
@@ -1890,9 +1991,28 @@ Match host 203.0.113.*
         useCallback: (cb) => cb,
         useRef: (init) => ({ current: init }),
       }
+      const stubComp = () => null
+      const mockUiPrimitives = {
+        Button: stubComp,
+        Modal: stubComp,
+        Tooltip: stubComp,
+        IconCheckOutlineRegular: stubComp,
+        IconChevronDownOutlineRegular: stubComp,
+        IconChevronRightOutlineRegular: stubComp,
+        IconEditOutlineRegular: stubComp,
+        IconEyeOffOutlineRegular: stubComp,
+        IconEyeOutlineRegular: stubComp,
+        IconFolderCloseRegular: stubComp,
+        IconFolderOpenRegular: stubComp,
+        IconLinkOutlineRegular: stubComp,
+        IconPlusOutlineRegular: stubComp,
+        IconRefreshOutlineRegular: stubComp,
+        IconRightUpOutlineRegular: stubComp,
+      }
       const pluginExport = registeredModule.factory((spec) => {
         if (spec === 'react') return mockReact
         if (spec === 'react-dom') return { createPortal: (el) => el }
+        if (spec === '@deepseek-ai/dsh-client-ui-primitives') return mockUiPrimitives
         throw new Error(`Unexpected require: ${spec}`)
       })
       assert.ok(pluginExport)
@@ -1943,7 +2063,46 @@ Match host 203.0.113.*
       assert.equal(registeredDicts?.en?.btnExpandDiff, 'Expand')
       assert.equal(registeredDicts?.zh?.btnCollapseDiff, '收起')
       assert.equal(registeredDicts?.zh?.btnExpandDiff, '展开')
+      assert.equal(registeredDicts?.en?.btnNewWorkspace, 'Add workspace')
+      assert.equal(registeredDicts?.zh?.btnNewWorkspace, '添加工作区')
+      assert.equal(registeredDicts?.en?.dirPickerTitle, 'Select Workspace Directory')
+      assert.equal(registeredDicts?.zh?.dirPickerTitle, '选择工作区目录')
+      assert.equal(registeredDicts?.zh?.dirPickerCreateIn, '在"{name}"中新建文件夹')
+      assert.equal(registeredDicts?.en?.dirPickerCreateIn, 'New folder in "{name}"')
+      assert.equal(registeredDicts?.zh?.dirPickerTruncated, '文件夹过多，仅显示开头部分。')
+      assert.equal(registeredDicts?.en?.dirPickerTruncated, 'Too many folders to list; only the beginning is shown.')
+      assert.equal(registeredDicts?.zh?.folderErrorTitle, '无法打开文件夹')
+      assert.equal(registeredDicts?.en?.folderErrorTitle, 'Couldn’t open folder')
+      assert.equal(registeredDicts?.zh?.folderErrorRetry, '重新选择')
+      assert.equal(registeredDicts?.en?.folderErrorRetry, 'Choose again')
+      assert.equal(registeredDicts?.zh?.wsSyncedNotice.includes('Workspaces'), false)
+      assert.equal(registeredDicts?.zh?.pluginDiffVersionMismatch, '两端版本不同')
+      assert.equal(registeredDicts?.en?.pluginDiffVersionMismatch, 'Different versions installed')
+      assert.equal(registeredDicts?.zh?.btnSyncDiffPlugin, undefined)
+      assert.equal(registeredDicts?.en?.btnSyncDiffPlugin, undefined)
+      assert.equal(registeredDicts?.zh?.btnPushToRemote, undefined)
+      assert.equal(registeredDicts?.en?.btnPushToRemote, undefined)
+      assert.equal(
+        clientCode.includes("callHost('remote-directories'"),
+        true,
+        'The remote directory dialog must list levels through the Host route',
+      )
+      assert.equal(
+        clientCode.includes("callHost('create-remote-directory'"),
+        true,
+        'The remote directory dialog must create folders through the Host route',
+      )
+      assert.equal(
+        clientCode.includes('dsh-rc-dir-dialog'),
+        true,
+        'The remote directory dialog must ship the built-in browser geometry',
+      )
       assert.equal(clientCode.includes('dsh-rc-eye-btn'), true, 'AuthModal must use an inline eye icon button')
+      assert.equal(
+        clientCode.includes('onClose: () => {}'),
+        false,
+        'Modals must not bind a no-op onClose handler to a visible close button',
+      )
       assert.equal(
         clientCode.includes('[data-row-key^="workspace:remote:"] > span:first-child::after'),
         true,

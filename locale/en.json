@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Remote SSH connect",
-    "description": "Adds the SSH connect panel to the left sidebar to manage SSH connections from ~/.ssh/config, automatically provision matching Node.js and DSH versions on remote Linux hosts, forward ports, handle interactive password/OTP prompts, sync local plugins, and synchronize remote workspaces and sessions for direct local control.",
+    "description": "Connect to remote Linux hosts from ~/.ssh/config over SSH, provision matching DSH runtimes automatically, and sync plugins, workspaces, and sessions locally.",
     "detail": "docs/DETAIL.md"
   }
 }

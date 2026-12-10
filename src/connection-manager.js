@@ -1337,6 +1337,45 @@ export class RemoteConnectionManager {
   }
 
   /**
+   * List one directory level of a connected remote host for the in-app
+   * Select Workspace Directory dialog.
+   * @param {string} host
+   * @param {string} [path] absolute remote directory; omitted lists the remote home
+   */
+  async listRemoteDirectory(host, path) {
+    const hostKey = await this._requireConnectedBridgeHost(host)
+    return this.workspaceBridge.listRemoteDirectory(hostKey, path)
+  }
+
+  /**
+   * Create one child directory inside an existing remote directory.
+   * @param {string} host
+   * @param {string} path absolute existing remote parent directory
+   * @param {string} name single path segment
+   */
+  async createRemoteDirectory(host, path, name) {
+    const hostKey = await this._requireConnectedBridgeHost(host)
+    return this.workspaceBridge.createRemoteDirectory(hostKey, path, name)
+  }
+
+  /**
+   * Resolve a connected host alias and make sure its bridge client is attached.
+   * @param {string} host
+   * @returns {Promise<string>} the trimmed host alias
+   */
+  async _requireConnectedBridgeHost(host) {
+    const hostKey = String(host || '').trim()
+    const sess = this.sessions.get(hostKey)
+    if (!sess || sess.status !== 'connected') {
+      throw new Error(`Host "${hostKey}" must be connected before browsing remote directories.`)
+    }
+    if (!this.workspaceBridge.isHostConnected(hostKey) && sess.url) {
+      await this.workspaceBridge.onHostConnected(hostKey, sess.url)
+    }
+    return hostKey
+  }
+
+  /**
    * Synchronize a remote workspace to the local DSH so its sessions can be viewed, created,
    * edited, and prompted directly from the local DSH sidebar.
    * @param {string} host

@@ -53,6 +53,7 @@ export function parseLocalWorkspaceId(workspaceId) {
  * @param {object} raw
  */
 export function normalizeSyncedWorkspaceRecord(raw = {}) {
+  const isNonBlank = (v) => typeof v === 'string' && v.trim() !== ''
   const host = String(raw.host ?? '').trim()
   const remoteWorkspaceId = String(raw.remoteWorkspaceId ?? '').trim()
   if (!host || !remoteWorkspaceId) {
@@ -61,12 +62,16 @@ export function normalizeSyncedWorkspaceRecord(raw = {}) {
   const localWorkspaceId = typeof raw.localWorkspaceId === 'string' && raw.localWorkspaceId.startsWith(REMOTE_WS_PREFIX)
     ? raw.localWorkspaceId.trim()
     : makeLocalWorkspaceId(host, remoteWorkspaceId)
-  const remotePath = String(raw.remotePath ?? raw.path ?? '/').trim() || '/'
+  // Match @deepseek-ai/dsh-workspace: paths and titles are kept verbatim (never trimmed),
+  // because POSIX/Windows directory names may legitimately start or end with whitespace.
+  const remotePath = isNonBlank(raw.remotePath)
+    ? raw.remotePath
+    : (isNonBlank(raw.path) ? raw.path : '/')
   const defaultTitle = remotePath.split(/[\\/]/).filter(Boolean).pop() || remotePath
-  const title = String(raw.title ?? '').trim() || defaultTitle
+  const title = isNonBlank(raw.title) ? raw.title : defaultTitle
   const nowIso = new Date().toISOString()
-  const createdAt = typeof raw.createdAt === 'string' && raw.createdAt.trim() ? raw.createdAt.trim() : nowIso
-  const updatedAt = typeof raw.updatedAt === 'string' && raw.updatedAt.trim() ? raw.updatedAt.trim() : createdAt
+  const createdAt = isNonBlank(raw.createdAt) ? raw.createdAt.trim() : nowIso
+  const updatedAt = isNonBlank(raw.updatedAt) ? raw.updatedAt.trim() : createdAt
   const invalidated = Boolean(raw.invalidated)
   const invalidationReason = raw.invalidationReason ? String(raw.invalidationReason) : null
 
@@ -80,6 +85,47 @@ export function normalizeSyncedWorkspaceRecord(raw = {}) {
     updatedAt,
     invalidated,
     invalidationReason,
+  }
+}
+
+/**
+ * Normalize one remote directory level into the shape the Select Workspace
+ * Directory dialog consumes: `path`, `home`, `crumbs`, `entries`, `truncated`.
+ * Matches `@deepseek-ai/dsh-host-directory-picker-browse`: blank checks use
+ * `.trim() !== ''`, while valid paths and segment names keep their exact
+ * leading/trailing whitespace verbatim.
+ * @param {object} raw - value returned by `directoryPicker/list`
+ * @param {string} [fallbackPath] - path the caller asked for
+ */
+export function normalizeRemoteDirectoryListing(raw, fallbackPath = '') {
+  const isNonBlank = (v) => typeof v === 'string' && v.trim() !== ''
+  const source = raw && typeof raw === 'object' ? raw : {}
+  const normalizeEntries = (items) => {
+    if (!Array.isArray(items)) return []
+    const out = []
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue
+      const entryPath = isNonBlank(item.path) ? item.path : ''
+      if (!entryPath) continue
+      const name = isNonBlank(item.name)
+        ? item.name
+        : (entryPath.split(/[\\/]/).filter(Boolean).pop() || entryPath)
+      out.push({ name, path: entryPath, hidden: Boolean(item.hidden) })
+    }
+    return out
+  }
+  const path = isNonBlank(source.path)
+    ? source.path
+    : (isNonBlank(fallbackPath) ? fallbackPath : '')
+  const home = isNonBlank(source.home) ? source.home : path
+  const crumbs = normalizeEntries(source.crumbs)
+  const entries = normalizeEntries(source.entries)
+  return {
+    path,
+    home,
+    crumbs: crumbs.length > 0 ? crumbs : (path ? [{ name: path, path, hidden: false }] : []),
+    entries,
+    truncated: Boolean(source.truncated),
   }
 }
 
@@ -1566,6 +1612,83 @@ export class RemoteWorkspaceBridge {
   }
 
   /**
+   * Call one directory-picking primitive on a connected remote host.
+   *
+   * The remote DSH exposes these through its own `directoryPicker` Remote
+   * namespace, which serves the same browse primitives the in-app Select
+   * Workspace Directory dialog drives locally. Older builds name a positional
+   * argument object `request`, so a rejected first attempt is retried once with
+   * that envelope before the failure is reported.
+   * @param {string} host
+   * @param {'directoryPicker/list' | 'directoryPicker/createDirectory'} endpoint
+   * @param {object} args named parameters of the primitive
+   * @returns {Promise<unknown>} the primitive's value
+   */
+  async callRemoteDirectoryPicker(host, endpoint, args) {
+    const hostKey = String(host || '').trim()
+    const client = this.hostClients.get(hostKey)
+    if (!client || client.disposed) {
+      throw new Error(`Host "${hostKey}" is not connected.`)
+    }
+    let res = await client.callRpc(endpoint, args, undefined, 30_000)
+    if (!res.ok && res.error?.code === 'gateway/arguments-invalid') {
+      res = await client.callRpc(endpoint, { request: args }, undefined, 30_000)
+    }
+    if (!res.ok) {
+      throw new Error(res.error?.message || `Remote directory operation "${endpoint}" failed on ${hostKey}`)
+    }
+    return res.value
+  }
+
+  /**
+   * List one directory level of a connected remote host.
+   * The empty path lists the remote account's home directory, mirroring the
+   * native dialog's first level.
+   * @param {string} host
+   * @param {string} [path] absolute remote directory to list
+   * @returns {Promise<{path: string, home: string, crumbs: object[], entries: object[], truncated: boolean}>}
+   */
+  async listRemoteDirectory(host, path) {
+    // Match BrowseDirectoryPicker.list: only blankness falls back to remote home;
+    // a non-blank path keeps any leading/trailing whitespace verbatim.
+    const hasPath = typeof path === 'string' && path.trim() !== ''
+    const value = await this.callRemoteDirectoryPicker(
+      host,
+      'directoryPicker/list',
+      hasPath ? { path } : {},
+    )
+    return normalizeRemoteDirectoryListing(value, hasPath ? path : '')
+  }
+
+  /**
+   * Create one child directory inside an existing remote directory.
+   * @param {string} host
+   * @param {string} path absolute existing remote parent directory
+   * @param {string} name single path segment
+   * @returns {Promise<{path: string}>} the created absolute remote path
+   */
+  async createRemoteDirectory(host, path, name) {
+    const parent = typeof path === 'string' && path.trim() !== '' ? path : ''
+    // Match BrowseDirectoryPicker.createDirectory: both `parent` and `segment`
+    // preserve exact spelling so directories with leading/trailing spaces work.
+    const segment = typeof name === 'string' ? name : ''
+    if (!parent) throw new Error('Parameter "path" is required to create a remote directory.')
+    if (segment.trim() === '' || segment === '.' || segment === '..' || /[/\\]/.test(segment)) {
+      throw new Error('Directory name must be a single non-blank path segment.')
+    }
+    const created = await this.callRemoteDirectoryPicker(
+      host,
+      'directoryPicker/createDirectory',
+      { path: parent, name: segment },
+    )
+    const createdPath = typeof created === 'string' && created.trim() !== '' ? created : ''
+    if (!createdPath) {
+      throw new Error(`Remote host "${String(host || '').trim()}" did not report the created directory.`)
+    }
+    return { path: createdPath, parent }
+  }
+
+  /**
    * List all workspaces on a connected remote host, marking which ones are already synced locally.
    * @param {string} host
    */
@@ -1617,11 +1740,13 @@ export class RemoteWorkspaceBridge {
     if (options.remoteWorkspaceId) {
       remoteWs = client.remoteWorkspaces.get(String(options.remoteWorkspaceId).trim())
     }
-    if (!remoteWs && options.path) {
-      const cleanPath = String(options.path).trim()
-      let createRes = await client.callRpc('workspace/create', { request: { path: cleanPath } })
+    if (!remoteWs && typeof options.path === 'string' && options.path.trim() !== '') {
+      // Match WorkspaceCommands.create -> realpathNormalize: forward `options.path`
+      // verbatim so paths ending in spaces resolve to the exact directory picked.
+      const targetPath = options.path
+      let createRes = await client.callRpc('workspace/create', { request: { path: targetPath } })
       if (!createRes?.ok && createRes?.error?.code === 'gateway/arguments-invalid') {
-        createRes = await client.callRpc('workspace/create', { path: cleanPath })
+        createRes = await client.callRpc('workspace/create', { path: targetPath })
       }
       if (!createRes.ok) {
         throw new Error(createRes.error?.message || `Failed to create workspace at "${options.path}" on ${hostKey}`)
@@ -1633,11 +1758,16 @@ export class RemoteWorkspaceBridge {
     }
     if (!remoteWs && options.remoteWorkspaceId) {
       // Fallback if remote workspace metadata was passed directly
-      if (options.remotePath || options.path) {
+      const directPath = typeof options.remotePath === 'string' && options.remotePath.trim() !== ''
+        ? options.remotePath
+        : (typeof options.path === 'string' && options.path.trim() !== '' ? options.path : '')
+      if (directPath) {
         remoteWs = {
           workspaceId: String(options.remoteWorkspaceId).trim(),
-          path: String(options.remotePath || options.path).trim(),
-          title: String(options.title || '').trim() || String(options.remotePath || options.path).split('/').pop(),
+          path: directPath,
+          title: (typeof options.title === 'string' && options.title.trim() !== '')
+            ? options.title.trim()
+            : (directPath.split(/[\\/]/).filter(Boolean).pop() || directPath),
           sessionIds: [],
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
@@ -1651,9 +1781,11 @@ export class RemoteWorkspaceBridge {
     }
 
     const localWorkspaceId = makeLocalWorkspaceId(hostKey, remoteWs.workspaceId)
-    const displayTitle = options.title
-      ? String(options.title).trim()
-      : String(remoteWs.title || '').trim()
+    // Explicit `options.title` follows WorkspaceCommands.rename (trimmed);
+    // remote workspace titles (`defaultWorkspaceTitle`) are adopted verbatim.
+    const displayTitle = (typeof options.title === 'string' && options.title.trim() !== '')
+      ? options.title.trim()
+      : (typeof remoteWs.title === 'string' && remoteWs.title.trim() !== '' ? remoteWs.title : '')
 
     const record = normalizeSyncedWorkspaceRecord({
       localWorkspaceId,

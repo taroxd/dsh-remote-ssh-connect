@@ -31,14 +31,14 @@
 3. **Plugin Difference Hints**:
    - `HostCard` displays local vs. remote plugin differences in `.dsh-rc-diff-box` with a Collapse/Expand toggle.
    - The collapsed state is persisted long-term in both `localStorage` (`dsh.remoteSshConnect.collapsedPluginDiffs.v1`) and the Host `storageDomain` (`host_configs[host].pluginDiffCollapsed`).
-   - Every entry is clickable: `missingOnRemote` pushes (`/sync-plugin`), `missingOnLocal` pulls (`/pull-plugin`), and `versionMismatches` offer both directions. Whenever the target side already has the same package at a different version, the Host returns `confirm_required` (with `direction: 'push' | 'pull'`) and `PluginOverwriteModal` asks before `force: true` is sent.
+   - `missingOnRemote` and `missingOnLocal` render plugin-name buttons that push (`/sync-plugin`) or pull (`/pull-plugin`); `versionMismatches` render compact directional arrow icon buttons (`↑` push, `↓` pull). Whenever the target side already has the same package at a different version, the Host returns `confirm_required` (with `direction: 'push' | 'pull'`) and `PluginOverwriteModal` asks before `force: true` is sent.
 
 4. **Pulling Remote Plugins Locally**:
    - `syncPluginFromHost` asks the supervisor for `export_plugin` (read-only on the remote). npm plugins install as `name@version` with `saveExact`, GitHub plugins keep their recorded spec, and local-source plugins are packed from the installed directory and streamed back as `rpc_chunk` events before the `rpc_result`, then unpacked to `~/.dsh-remote-ssh-connect/pulled-plugins/<slug>` on the local machine.
    - Local installation and removal go only through the local DSH `pluginManager` service (`removeBundle` / `installBundle`); no local profile files are edited and no build scripts are auto-approved. `dsh-remote-ssh-connect` itself is never pulled.
 
 5. **SSH Authentication Modal**:
-   - Secret inputs (`password`, `passphrase`) render an inline eye toggle button (`.dsh-rc-eye-btn`) on the right side of the input (`EyeClosedIcon` when hidden, `EyeOpenIcon` when revealed). Plain-text prompts (`otp`, `confirm`) omit the toggle.
+   - Secret inputs (`password`, `passphrase`) render an inline eye toggle button (`.dsh-rc-eye-btn`) on the right side of the input (`IconEyeOffOutlineRegular` when hidden, `IconEyeOutlineRegular` when revealed). Plain-text prompts (`otp`, `confirm`) omit the toggle.
 
 6. **Remote Host Side Effects (keep them minimal)**:
    - Plugin sync removes and installs bundles only through the remote DSH's live PluginManager (`removeBundle` / `installBundle`) driven by the supervisor. It never edits the remote profile `package.json`, never writes `.npmrc` or `pnpm-workspace.yaml`, never auto-approves build scripts (`approvedBuilds` / `dangerouslyAllowAllBuilds`), and never restarts the remote DSH. A `restart-required` outcome is reported to the user; failures (including pending build approvals) surface as errors.
@@ -53,6 +53,13 @@
 7. **Code & Documentation Language Policy**:
    - All source code comments, commit messages, `README.md`, `AGENTS.md`, and `docs/DETAIL.md` must be written strictly in English (no Chinese characters).
    - Chinese text is only permitted in localized UI dictionaries (`zh` in `client.js`, `locale/zh.json`, `docs/DETAIL.zh.md`, and prompt-classification regexes in `src/askpass-server.js`).
+
+8. **Add Remote Workspace (remote Select Workspace Directory)**:
+   - A connected host card offers **Add workspace** (matching `@deepseek-ai/dsh-client-ui-workspace`'s `workspace.add` copy and `IconPlusOutlineRegular` glyph). It opens a dialog that reproduces the built-in `Select Workspace Directory` surface (`@deepseek-ai/dsh-client-ui-directory-picker-browse`) 1:1 — title, breadcrumb bar with hover-lit outline and live prefix-filtering path editor, the 680×500 Miller two-column view with two-pane landings and 300ms delayed loading pill, and the New folder / Show hidden files / Cancel / Open footer — with every level listed from the remote host.
+   - `DirectoryBrowser` itself is package-internal to `@deepseek-ai/dsh-client-ui-directory-picker-browse`, so the plugin directly consumes the platform-seeded `@deepseek-ai/dsh-client-ui-primitives` (`Modal`, `Button`, `Tooltip`, and `*Regular` glyphs) and mirrors `DirectoryBrowser.module.css` and `WorkspacePickFlow`'s `folderError` dialog (`Couldn’t open folder` / `Choose again`).
+   - Listings go through the remote DSH's own browse directory-picker Remote primitives (`directoryPicker/list`, `directoryPicker/createDirectory`) over the existing SSH tunnel, behind the `/api/remote-ssh-connect/remote-directories` and `create-remote-directory` routes. `normalizeRemoteDirectoryListing` preserves directory paths and segment names verbatim (including leading/trailing whitespace, matching `BrowseDirectoryPicker` and `realpathNormalize`).
+   - Confirming a folder calls the existing `sync-workspace` route with `path`: the remote DSH creates or resolves the workspace there, and the plugin syncs it into the local sidebar immediately. Nothing is created on the remote beyond that workspace record; folder creation happens only when the operator asks for it in the dialog.
+   - Browsing needs the remote DSH to compose a `browse` directory-picker backend, which `dsh-host-directory-picker-auto` resolves per boot. The remote child inherits the SSH session markers (and binds `127.0.0.1`), so it resolves to `browse`; a remote with a graphical display and no SSH markers would resolve to `native` and its primitives would refuse with `directory-picker/unavailable`, which the dialog shows in place. **Add workspace** therefore requires no configuration on the remote.
 
 ### Testing & Release
 

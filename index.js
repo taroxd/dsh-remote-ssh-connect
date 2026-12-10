@@ -629,6 +629,12 @@ export function apply(ctx, config = {}) {
     force: Boolean(body.force),
   }))
   registerRoute(ctx, 'remote-workspaces', (body) => manager.listRemoteWorkspaces(body.host))
+  registerRoute(ctx, 'remote-directories', (body) => manager.listRemoteDirectory(body.host, body.path))
+  registerRoute(ctx, 'create-remote-directory', (body) => manager.createRemoteDirectory(
+    body.host,
+    body.path,
+    body.name,
+  ))
   registerRoute(ctx, 'sync-workspace', (body) => manager.syncRemoteWorkspace(body.host, {
     remoteWorkspaceId: body.remoteWorkspaceId,
     path: body.path,
@@ -675,6 +681,7 @@ export {
   REMOTE_WS_PREFIX,
   extractSessionIdFromArgs,
   normalizeProjectionFrame,
+  normalizeRemoteDirectoryListing,
   createRemoteGatewayError,
 } from './src/remote-workspace-bridge.js'
 export {

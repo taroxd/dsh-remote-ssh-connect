@@ -1,8 +1,8 @@
 {
   "name": "dsh-remote-ssh-connect",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "type": "module",
-  "description": "Connect to remote Linux hosts over SSH, provision matching DSH versions in ~/.dsh-remote-ssh-connect, sync local plugins and remote workspaces for direct local control, and forward ports for browser access.",
+  "description": "Connect to remote Linux hosts over SSH, provision matching DSH runtimes automatically, and sync plugins, workspaces, and sessions for local control.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -22,6 +22,7 @@
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
