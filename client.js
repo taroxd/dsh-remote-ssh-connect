@@ -3462,7 +3462,7 @@ window.__ModuleLoader__.load({
         /**
          * Per-remote-host ModelCatalogDirectory implementation that mirrors DSH's
          * `ModelCatalogDirectory` interface (`store`, `load()`, `reasoningFor()`, `refresh()`, `resetGeneration()`),
-         * fetching the remote host's `session/modelCatalog` so remote sessions only display models
+         * fetching the remote host's `models/catalog` so remote sessions only display models
          * configured on the remote host.
          */
         function createSimpleCatalogStore(initialState) {

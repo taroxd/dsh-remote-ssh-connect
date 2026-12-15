@@ -183,12 +183,20 @@ Match host 203.0.113.*
   // 5. Remote bootstrap & kill script generation
   {
     const { script, supervisorJs, encodedScript, sshCommand } = buildRemoteBootstrapScript({
-      dshVersion: '0.2.2-rc.3',
+      dshVersion: '0.3.0-rc.2',
       remotePort: 3080,
       localPort: 54321,
       profile: 'custom-profile',
     })
-    assert.equal(script.includes("DSH_VERSION='0.2.2-rc.3'"), true)
+    assert.equal(script.includes("DSH_VERSION='0.3.0-rc.2'"), true)
+    assert.ok(script.includes("NODE_FALLBACK_VER='v24.22.3'"))
+    // Exercise the actual node -e probe with simulated remote runtimes.
+    const probe = new Function('process', script.match(/"\$CAND_NODE" -e "([^"]+)"/)[1])
+    for (const node of ['24.14.0', '24.22.2', '25.9.0', '26.13.0', '24.22.3', '24.23.0', '26.13.1', '27.0.0']) {
+      let status
+      probe({ versions: { node }, exit(code) { status = code } })
+      assert.equal(status, ['24.14.0', '24.22.2', '25.9.0', '26.13.0'].includes(node) ? 1 : 0, node)
+    }
     assert.equal(script.includes('REMOTE_PORT=3080'), true)
     assert.equal(script.includes('LOCAL_PORT=54321'), true)
     assert.equal(supervisorJs.includes('--from-default-profile'), true)
@@ -1382,7 +1390,7 @@ Match host 203.0.113.*
             }
           } else if (endpoint === 'directoryPicker/createDirectory') {
             value = `${String(args.path).replace(/\/+$/, '')}/${args.name}`
-          } else if (endpoint === 'session/modelCatalog') {
+          } else if (endpoint === 'models/catalog') {
             value = {
               default: { provider: 'remote-provider', model: 'remote-model-v1' },
               routableProviders: ['remote-provider'],
@@ -1713,13 +1721,15 @@ Match host 203.0.113.*
 
         // Verify remote model catalog resolution for remote host & remote session while keeping local modelCatalog purely local
         const localCatalogIntercept = await manager.workspaceBridge.interceptRpc(
-          'session/modelCatalog',
+          'models/catalog',
           { args: {} },
           undefined,
           {},
           async () => ({ ok: true, value: 'local-catalog' }),
         )
-        assert.equal(localCatalogIntercept, undefined, 'Local session/modelCatalog must delegate to local Host without merging remote models')
+        assert.equal(localCatalogIntercept, undefined, 'Local models/catalog must delegate to local Host without merging remote models')
+        const targeted = await manager.workspaceBridge.interceptRpc('models/catalog', { args: { host: 'ws-box' } })
+        assert.equal(targeted.value.default.model, 'remote-model-v1')
 
         const remoteSessionHost = manager.getSessionHost('session-remote-1')
         assert.equal(remoteSessionHost.host, 'ws-box')
@@ -1861,8 +1871,8 @@ Match host 203.0.113.*
     assert.equal(ask.kind, 'ask')
 
     const { script } = buildRemoteBootstrapScript({ dshVersion: '0.2.2-rc.5', remotePort: 3080, localPort: 54321 })
-    assert.ok(script.includes(`NODE_SHA256_X64='${NODE_TARBALL_SHA256['v24.14.0'].x64}'`))
-    assert.ok(script.includes(`NODE_SHA256_ARM64='${NODE_TARBALL_SHA256['v24.14.0'].arm64}'`))
+    assert.ok(script.includes(`NODE_SHA256_X64='${NODE_TARBALL_SHA256['v24.22.3'].x64}'`))
+    assert.ok(script.includes(`NODE_SHA256_ARM64='${NODE_TARBALL_SHA256['v24.22.3'].arm64}'`))
     assert.ok(script.includes('ACTUAL_SHA256'))
     const unpinned = buildRemoteBootstrapScript({ dshVersion: '0.2.2-rc.5', remotePort: 3080, localPort: 54321, nodeFallbackVersion: 'v99.0.0' }).script
     assert.ok(unpinned.includes("NODE_SHA256_X64=''"), 'Unpinned Node versions carry no digest and are refused at install time')

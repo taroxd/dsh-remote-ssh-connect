@@ -2484,9 +2484,9 @@ export class RemoteWorkspaceBridge {
       return undefined
     }
 
-    // 5. session/modelCatalog: if targeted at a specific remote host or remote session, return that remote host's catalog;
+    // 5. models/catalog: if targeted at a specific remote host or remote session, return that remote host's catalog;
     //    otherwise delegate to the local Host so local sessions see only locally configured models.
-    if (endpoint === 'session/modelCatalog') {
+    if (endpoint === 'models/catalog') {
       const targetSessionId = extractSessionIdFromArgs(args)
       const targetHost = (typeof args?.host === 'string' && args.host.trim())
         ? args.host.trim()
@@ -2503,7 +2503,7 @@ export class RemoteWorkspaceBridge {
             },
           }
         }
-        return client.callRpc('session/modelCatalog', {}, signal, 15_000)
+        return client.callRpc(endpoint, {}, signal, 15_000)
       }
       return undefined
     }

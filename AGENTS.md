@@ -25,7 +25,7 @@
    - When a remote workspace's host is not connected (`data-rc-status !== "connected"`), its sessions are hidden (`sessionIds: []`), the built-in New Session button is hidden via CSS, and an inline Connect Host button (`.dsh-rc-inline-connect-btn`) is rendered in `.rowActions`.
 
 2. **Per-Host Remote Model Catalogs**:
-   - Local `session/modelCatalog` calls (with no `host` or remote `sessionId`) are handled strictly by the local Host so local sessions only display locally configured models.
+   - Local `models/catalog` calls (with no `host` or remote `sessionId`) are handled strictly by the local Host so local sessions only display locally configured models.
    - On the client, `modelDirectories.directoryFor(sessionId)` is intercepted. When `sessionId` belongs to a remote workspace on `<host>`, its `ModelDirectory` is bound to a per-host `RemoteModelCatalogDirectory` backed by `/api/remote-ssh-connect/model-catalog`, ensuring the model selector and `/model` command display the remote host's routable models.
 
 3. **Plugin Difference Hints**:

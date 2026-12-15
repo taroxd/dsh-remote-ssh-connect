@@ -4,16 +4,16 @@
 import { gzipSync } from 'node:zlib'
 
 export const EVENT_PREFIX = 'DSH_RC_EVENT:'
-export const DEFAULT_NODE_FALLBACK_VERSION = 'v24.14.0'
+export const DEFAULT_NODE_FALLBACK_VERSION = 'v24.22.3'
 /**
  * SHA-256 of the official Node.js Linux tarballs installed by the bootstrap script, copied from
  * https://nodejs.org/dist/<version>/SHASUMS256.txt. The digest travels with the plugin (over SSH),
  * so a tampered mirror download cannot pass verification.
  */
 export const NODE_TARBALL_SHA256 = Object.freeze({
-  'v24.14.0': Object.freeze({
-    x64: 'dbf5b8665dec15e59e6359a517fefb47b23fdb9152d8def975b9bca3dfc6d355',
-    arm64: 'f44740cd218de8127f1c44c41510a3a740fa5c9c8d1cdce1c3bedada79f3cde7',
+  'v24.22.3': Object.freeze({
+    x64: '061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2',
+    arm64: '261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8',
   }),
 })
 export const SHIPPED_PROFILES = new Set(['web', 'acp', 'headless', 'sdk', 'sdk-minimal', 'desktop'])
@@ -110,8 +110,6 @@ printf '%s\\n' '${EVENT_PREFIX}{"type":"kill_result","ok":true}'
  * @param {number} options.localPort - Local forwarded port mapped to remotePort.
  * @param {string} options.profile - DSH profile name (default "web").
  * @param {number} [options.maxVersions] - Max installed DSH versions to keep (default 3).
- * @param {number} [options.nodeMajorMin] - Minimum Node major version (default 24).
- * @param {number} [options.nodeMinorMin] - Minimum Node minor version (default 9).
  * @param {string} [options.nodeFallbackVersion] - Node version to install if none suitable exists.
  * @param {{ x64?: string, arm64?: string }} [options.nodeTarballSha256] - SHA-256 of the Linux tarballs for
  *   `nodeFallbackVersion`; required for versions not listed in `NODE_TARBALL_SHA256` (installation is refused otherwise).
@@ -141,8 +139,6 @@ export function buildRemoteBootstrapScript(options) {
   }
 
   const maxVersions = Number(options.maxVersions ?? 3)
-  const nodeMajorMin = Number(options.nodeMajorMin ?? 24)
-  const nodeMinorMin = Number(options.nodeMinorMin ?? 9)
   const nodeFallbackVersion = String(options.nodeFallbackVersion || DEFAULT_NODE_FALLBACK_VERSION)
   if (!/^v\d+\.\d+\.\d+$/.test(nodeFallbackVersion)) {
     throw new Error(`Invalid nodeFallbackVersion: ${JSON.stringify(nodeFallbackVersion)}`)
@@ -987,8 +983,7 @@ REMOTE_PORT=${remotePort}
 LOCAL_PORT=${localPort}
 PROFILE_NAME=${JSON.stringify(profile)}
 MAX_VERSIONS=${maxVersions}
-NODE_MAJOR_MIN=${nodeMajorMin}
-NODE_MINOR_MIN=${nodeMinorMin}
+NODE_RANGE='^24.22.3 || >=26.13.1'
 NODE_FALLBACK_VER='${nodeFallbackVersion}'
 NODE_SHA256_X64='${nodeShaX64}'
 NODE_SHA256_ARM64='${nodeShaArm64}'
@@ -1052,7 +1047,7 @@ test_node_candidate() {
   if [ ! -x "$CAND_DIR/npm" ] && ! command -v npm >/dev/null 2>&1; then
     return 1
   fi
-  "$CAND_NODE" -e "const [maj,min]=process.versions.node.split('.').map(Number);process.exit(maj>$NODE_MAJOR_MIN||(maj===$NODE_MAJOR_MIN&&min>=$NODE_MINOR_MIN)?0:1)" >/dev/null 2>&1
+  "$CAND_NODE" -e "const [maj,min,patch]=process.versions.node.split('.').map(Number);const atLeast=(m,p)=>min>m||(min===m&&patch>=p);process.exit((maj===24&&atLeast(22,3))||(maj===26&&atLeast(13,1))||maj>26?0:1)" >/dev/null 2>&1
 }
 
 SELECTED_NODE=""
@@ -1106,7 +1101,7 @@ if [ -z "$SELECTED_NODE" ]; then
     esac
 
     if [ -z "$NODE_EXPECTED_SHA256" ]; then
-      emit_json "{\\"type\\":\\"error\\",\\"message\\":\\"No pinned SHA-256 for Node.js $NODE_FALLBACK_VER linux-$NODE_ARCH; refusing to install an unverified Node.js. Install Node.js >= $NODE_MAJOR_MIN.$NODE_MINOR_MIN on the remote host manually.\\"}"
+      emit_json "{\\"type\\":\\"error\\",\\"message\\":\\"No pinned SHA-256 for Node.js $NODE_FALLBACK_VER linux-$NODE_ARCH; refusing to install an unverified Node.js. Install Node.js $NODE_RANGE on the remote host manually.\\"}"
       exit 1
     fi
     if command -v sha256sum >/dev/null 2>&1; then
@@ -1114,7 +1109,7 @@ if [ -z "$SELECTED_NODE" ]; then
     elif command -v shasum >/dev/null 2>&1; then
       SHA256_CMD="shasum -a 256"
     else
-      emit_json "{\\"type\\":\\"error\\",\\"message\\":\\"Neither sha256sum nor shasum is available to verify the Node.js download. Install Node.js >= $NODE_MAJOR_MIN.$NODE_MINOR_MIN on the remote host manually.\\"}"
+      emit_json "{\\"type\\":\\"error\\",\\"message\\":\\"Neither sha256sum nor shasum is available to verify the Node.js download. Install Node.js $NODE_RANGE on the remote host manually.\\"}"
       exit 1
     fi
 
@@ -1162,6 +1157,10 @@ if [ -z "$SELECTED_NODE" ]; then
     ln -sfn "$TARGET_NODE_DIR" "$BASE_DIR/node/current"
     rm -rf "$NODE_STAGE"
     SELECTED_NODE="$BASE_DIR/node/current/bin/node"
+    if ! test_node_candidate "$SELECTED_NODE"; then
+      emit_json "{\\"type\\":\\"error\\",\\"message\\":\\"Installed Node.js cannot run with npm. Install Node.js $NODE_RANGE on the remote host manually.\\"}"
+      exit 1
+    fi
   fi
 fi
 

@@ -1440,7 +1440,7 @@ export class RemoteConnectionManager {
   }
 
   /**
-   * Fetch the remote `session/modelCatalog` from a connected remote host (resolved by `host` or `sessionId`).
+   * Fetch the remote `models/catalog` from a connected remote host (resolved by `host` or `sessionId`).
    * @param {object} [options]
    * @param {string} [options.host]
    * @param {string} [options.sessionId]
@@ -1467,7 +1467,7 @@ export class RemoteConnectionManager {
     if (!client || client.disposed) {
       throw new Error(`Remote gateway client for "${targetHost}" is not available.`)
     }
-    const res = await client.callRpc('session/modelCatalog', {}, undefined, 15_000)
+    const res = await client.callRpc('models/catalog', {}, undefined, 15_000)
     if (!res?.ok) {
       throw new Error(res?.error?.message || `Failed to load model catalog from remote host "${targetHost}"`)
     }
