@@ -4,13 +4,19 @@
 import { gzipSync } from 'node:zlib'
 
 export const EVENT_PREFIX = 'DSH_RC_EVENT:'
-export const DEFAULT_NODE_FALLBACK_VERSION = 'v24.22.3'
+export const DEFAULT_NODE_FALLBACK_VERSION = 'v26.15.0'
 /**
  * SHA-256 of the official Node.js Linux tarballs installed by the bootstrap script, copied from
  * https://nodejs.org/dist/<version>/SHASUMS256.txt. The digest travels with the plugin (over SSH),
  * so a tampered mirror download cannot pass verification.
+ * Update `DEFAULT_NODE_FALLBACK_VERSION` and its digests here to the latest Node.js LTS release
+ * whenever the plugin version is bumped.
  */
 export const NODE_TARBALL_SHA256 = Object.freeze({
+  'v26.15.0': Object.freeze({
+    x64: 'a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0',
+    arm64: '7fee839b2ac4e5f1ed4cf56c2e484b317e9ca8e06b7829fa10ba465a98251e67',
+  }),
   'v24.22.3': Object.freeze({
     x64: '061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2',
     arm64: '261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8',
@@ -1086,42 +1092,104 @@ if [ "$FORCE_INSTALL_NODE" != "1" ]; then
 fi
 
 if [ -z "$SELECTED_NODE" ]; then
-  if [ -x "$BASE_DIR/node/current/bin/node" ] && test_node_candidate "$BASE_DIR/node/current/bin/node"; then
-    SELECTED_NODE="$BASE_DIR/node/current/bin/node"
+  emit_json '{"type":"phase","phase":"installing_node"}'
+  RAW_ARCH=$(uname -m)
+  case "$RAW_ARCH" in
+    x86_64|amd64) NODE_ARCH="x64"; NODE_EXPECTED_SHA256="$NODE_SHA256_X64" ;;
+    aarch64|arm64) NODE_ARCH="arm64"; NODE_EXPECTED_SHA256="$NODE_SHA256_ARM64" ;;
+    *)
+      emit_json "{\\"type\\":\\"error\\",\\"message\\":\\"Unsupported Linux architecture: $RAW_ARCH\\"}"
+      exit 1
+      ;;
+  esac
+
+  if [ -z "$NODE_EXPECTED_SHA256" ]; then
+    emit_json "{\\"type\\":\\"error\\",\\"message\\":\\"No pinned SHA-256 for Node.js $NODE_FALLBACK_VER linux-$NODE_ARCH; refusing to install an unverified Node.js. Install Node.js $NODE_RANGE on the remote host manually.\\"}"
+    exit 1
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    SHA256_CMD="sha256sum"
+  elif command -v shasum >/dev/null 2>&1; then
+    SHA256_CMD="shasum -a 256"
   else
-    emit_json '{"type":"phase","phase":"installing_node"}'
-    RAW_ARCH=$(uname -m)
-    case "$RAW_ARCH" in
-      x86_64|amd64) NODE_ARCH="x64"; NODE_EXPECTED_SHA256="$NODE_SHA256_X64" ;;
-      aarch64|arm64) NODE_ARCH="arm64"; NODE_EXPECTED_SHA256="$NODE_SHA256_ARM64" ;;
-      *)
-        emit_json "{\\"type\\":\\"error\\",\\"message\\":\\"Unsupported Linux architecture: $RAW_ARCH\\"}"
-        exit 1
-        ;;
-    esac
+    emit_json "{\\"type\\":\\"error\\",\\"message\\":\\"Neither sha256sum nor shasum is available to verify the Node.js download. Install Node.js $NODE_RANGE on the remote host manually.\\"}"
+    exit 1
+  fi
 
-    if [ -z "$NODE_EXPECTED_SHA256" ]; then
-      emit_json "{\\"type\\":\\"error\\",\\"message\\":\\"No pinned SHA-256 for Node.js $NODE_FALLBACK_VER linux-$NODE_ARCH; refusing to install an unverified Node.js. Install Node.js $NODE_RANGE on the remote host manually.\\"}"
-      exit 1
-    fi
-    if command -v sha256sum >/dev/null 2>&1; then
-      SHA256_CMD="sha256sum"
-    elif command -v shasum >/dev/null 2>&1; then
-      SHA256_CMD="shasum -a 256"
+  fetch_url_stdout() {
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL --connect-timeout 10 --max-time 30 "$1" 2>/dev/null
+    elif command -v wget >/dev/null 2>&1; then
+      wget -q -T 20 -O - "$1" 2>/dev/null
     else
-      emit_json "{\\"type\\":\\"error\\",\\"message\\":\\"Neither sha256sum nor shasum is available to verify the Node.js download. Install Node.js $NODE_RANGE on the remote host manually.\\"}"
-      exit 1
+      return 1
     fi
+  }
 
-    mkdir -p "$BASE_DIR/node"
-    NODE_STAGE="$BASE_DIR/node/.staging-$$"
-    rm -rf "$NODE_STAGE"
-    mkdir -p "$NODE_STAGE"
+  version_at_least() {
+    V1="\${1#v}"; V2="\${2#v}"
+    IFS=. read -r M1 N1 P1 <<EOF
+$V1
+EOF
+    IFS=. read -r M2 N2 P2 <<EOF
+$V2
+EOF
+    if [ "$M1" -gt "$M2" ] 2>/dev/null; then return 0; fi
+    if [ "$M1" -lt "$M2" ] 2>/dev/null; then return 1; fi
+    if [ "$N1" -gt "$N2" ] 2>/dev/null; then return 0; fi
+    if [ "$N1" -lt "$N2" ] 2>/dev/null; then return 1; fi
+    [ "$P1" -ge "$P2" ] 2>/dev/null
+  }
 
-    TARBALL_NAME="node-$NODE_FALLBACK_VER-linux-$NODE_ARCH.tar.gz"
-    DOWNLOADED=0
+  resolve_latest_lts_node() {
+    for MIRROR_BASE in "https://nodejs.org/dist" "https://npmmirror.com/mirrors/node"; do
+      LTS_VER=$(fetch_url_stdout "$MIRROR_BASE/index.tab" | awk -F '\\t' 'NR > 1 && $10 != "-" && $10 != "" && $1 ~ /^v[0-9]+\\.[0-9]+\\.[0-9]+$/ { print $1; exit }' 2>/dev/null || true)
+      if [ -n "$LTS_VER" ] && version_at_least "$LTS_VER" "$NODE_FALLBACK_VER"; then
+        printf '%s\\n' "$LTS_VER"
+        return 0
+      fi
+    done
+    return 1
+  }
+
+  resolve_remote_node_sha256() {
+    TARGET_VER="$1"
+    TARGET_TARBALL="$2"
+    if [ "$TARGET_VER" = "$NODE_FALLBACK_VER" ]; then
+      printf '%s\\n' "$NODE_EXPECTED_SHA256"
+      return 0
+    fi
+    for SHA_BASE in "https://nodejs.org/dist" "https://npmmirror.com/mirrors/node"; do
+      DIGEST=$(fetch_url_stdout "$SHA_BASE/$TARGET_VER/SHASUMS256.txt" | awk -v f="$TARGET_TARBALL" '$2 == f || $2 == ("*" f) { print $1; exit }' 2>/dev/null || true)
+      if printf '%s\\n' "$DIGEST" | grep -Eq '^[0-9a-f]{64}$'; then
+        printf '%s\\n' "$DIGEST"
+        return 0
+      fi
+    done
+    return 1
+  }
+
+  mkdir -p "$BASE_DIR/node"
+  NODE_STAGE="$BASE_DIR/node/.staging-$$"
+  rm -rf "$NODE_STAGE"
+  mkdir -p "$NODE_STAGE"
+
+  NODE_INSTALL_CANDIDATES="$NODE_FALLBACK_VER"
+  LATEST_LTS_VER=$(resolve_latest_lts_node || true)
+  if [ -n "$LATEST_LTS_VER" ] && [ "$LATEST_LTS_VER" != "$NODE_FALLBACK_VER" ]; then
+    NODE_INSTALL_CANDIDATES="$LATEST_LTS_VER $NODE_FALLBACK_VER"
+  fi
+
+  DOWNLOADED=0
+  INSTALLED_NODE_VER=""
+  for CAND_VER in $NODE_INSTALL_CANDIDATES; do
+    TARBALL_NAME="node-$CAND_VER-linux-$NODE_ARCH.tar.gz"
+    CAND_SHA256=$(resolve_remote_node_sha256 "$CAND_VER" "$TARBALL_NAME" || true)
+    if [ -z "$CAND_SHA256" ]; then
+      continue
+    fi
     for MIRROR_BASE in "https://npmmirror.com/mirrors/node" "https://nodejs.org/dist"; do
-      URL="$MIRROR_BASE/$NODE_FALLBACK_VER/$TARBALL_NAME"
+      URL="$MIRROR_BASE/$CAND_VER/$TARBALL_NAME"
       rm -f "$NODE_STAGE/node.tar.gz"
       FETCHED=0
       if command -v curl >/dev/null 2>&1; then
@@ -1135,32 +1203,36 @@ if [ -z "$SELECTED_NODE" ]; then
       fi
       if [ "$FETCHED" = "1" ]; then
         ACTUAL_SHA256=$($SHA256_CMD "$NODE_STAGE/node.tar.gz" 2>/dev/null | cut -d ' ' -f 1)
-        if [ "$ACTUAL_SHA256" = "$NODE_EXPECTED_SHA256" ]; then
+        if [ "$ACTUAL_SHA256" = "$CAND_SHA256" ]; then
           DOWNLOADED=1
+          INSTALLED_NODE_VER="$CAND_VER"
           break
         fi
         printf '%s\\n' "Node.js download from $MIRROR_BASE failed SHA-256 verification; trying the next source" >&2
       fi
     done
-
-    if [ "$DOWNLOADED" != "1" ]; then
-      rm -rf "$NODE_STAGE"
-      emit_json '{"type":"error","message":"Failed to download a Node.js distribution with a matching SHA-256 for the remote host"}'
-      exit 1
+    if [ "$DOWNLOADED" = "1" ]; then
+      break
     fi
+  done
 
-    tar -xzf "$NODE_STAGE/node.tar.gz" -C "$NODE_STAGE"
-    EXTRACTED_DIR="$NODE_STAGE/node-$NODE_FALLBACK_VER-linux-$NODE_ARCH"
-    TARGET_NODE_DIR="$BASE_DIR/node/$NODE_FALLBACK_VER-linux-$NODE_ARCH"
-    rm -rf "$TARGET_NODE_DIR"
-    mv "$EXTRACTED_DIR" "$TARGET_NODE_DIR"
-    ln -sfn "$TARGET_NODE_DIR" "$BASE_DIR/node/current"
+  if [ "$DOWNLOADED" != "1" ] || [ -z "$INSTALLED_NODE_VER" ]; then
     rm -rf "$NODE_STAGE"
-    SELECTED_NODE="$BASE_DIR/node/current/bin/node"
-    if ! test_node_candidate "$SELECTED_NODE"; then
-      emit_json "{\\"type\\":\\"error\\",\\"message\\":\\"Installed Node.js cannot run with npm. Install Node.js $NODE_RANGE on the remote host manually.\\"}"
-      exit 1
-    fi
+    emit_json '{"type":"error","message":"Failed to download a Node.js distribution with a matching SHA-256 for the remote host"}'
+    exit 1
+  fi
+
+  tar -xzf "$NODE_STAGE/node.tar.gz" -C "$NODE_STAGE"
+  EXTRACTED_DIR="$NODE_STAGE/node-$INSTALLED_NODE_VER-linux-$NODE_ARCH"
+  TARGET_NODE_DIR="$BASE_DIR/node/$INSTALLED_NODE_VER-linux-$NODE_ARCH"
+  rm -rf "$TARGET_NODE_DIR"
+  mv "$EXTRACTED_DIR" "$TARGET_NODE_DIR"
+  ln -sfn "$TARGET_NODE_DIR" "$BASE_DIR/node/current"
+  rm -rf "$NODE_STAGE"
+  SELECTED_NODE="$BASE_DIR/node/current/bin/node"
+  if ! test_node_candidate "$SELECTED_NODE"; then
+    emit_json "{\\"type\\":\\"error\\",\\"message\\":\\"Installed Node.js cannot run with npm. Install Node.js $NODE_RANGE on the remote host manually.\\"}"
+    exit 1
   fi
 fi
 

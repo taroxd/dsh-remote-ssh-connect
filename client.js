@@ -837,6 +837,21 @@ window.__ModuleLoader__.load({
   opacity: 0.45;
   cursor: default;
 }
+@keyframes dsh-rc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.dsh-rc-spinner {
+  flex: none;
+  animation: dsh-rc-spin 0.8s linear infinite;
+}
+.dsh-rc-icon-btn[data-busy="true"]:disabled,
+.dsh-rc-diff-sync-btn[data-busy="true"]:disabled {
+  opacity: 0.85;
+  color: var(--dsw-alias-brand-primary);
+  border-color: var(--dsw-alias-brand-primary);
+}
 .dsh-rc-icon-btn-primary,
 .dsh-rc-icon-btn-primary:hover:not(:disabled) {
   background: var(--dsw-alias-brand-primary);
@@ -920,6 +935,13 @@ window.__ModuleLoader__.load({
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+.dsh-rc-diff-sync-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--dsw-alias-label-secondary);
 }
 .dsh-rc-diff-row {
   display: flex;
@@ -1567,6 +1589,31 @@ window.__ModuleLoader__.load({
       }))
     }
 
+    function SpinnerIcon({ size = 14 }) {
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 14 14',
+        fill: 'none',
+        className: 'dsh-rc-spinner',
+        'aria-hidden': 'true',
+      },
+      h('circle', {
+        cx: 7,
+        cy: 7,
+        r: 5,
+        stroke: 'currentColor',
+        strokeOpacity: 0.25,
+        strokeWidth: 1.5,
+      }),
+      h('path', {
+        d: 'M12 7a5 5 0 0 0-5-5',
+        stroke: 'currentColor',
+        strokeWidth: 1.5,
+        strokeLinecap: 'round',
+      }))
+    }
+
     function ConnectMenuIcon() {
       return h(IconLinkOutlineRegular, { size: 16 })
     }
@@ -1704,24 +1751,13 @@ window.__ModuleLoader__.load({
 
     /**
      * Secondary confirmation dialog when the target side already has a different version of the plugin installed.
+     * Clicking confirm immediately closes the dialog and hands off progress display to the outer HostCard.
      */
     function PluginOverwriteModal({ confirmInfo, onConfirm, onCancel, t }) {
-      const [submitting, setSubmitting] = React.useState(false)
-
-      React.useEffect(() => {
-        setSubmitting(false)
-      }, [confirmInfo?.host, confirmInfo?.pluginName])
-
       if (!confirmInfo) return null
 
-      const handleConfirm = async () => {
-        if (submitting) return
-        setSubmitting(true)
-        try {
-          await onConfirm(confirmInfo)
-        } finally {
-          setSubmitting(false)
-        }
+      const handleConfirm = () => {
+        onConfirm(confirmInfo)
       }
 
       const isPull = confirmInfo.direction === 'pull'
@@ -1737,22 +1773,20 @@ window.__ModuleLoader__.load({
 
       return h(Modal, {
         open: true,
-        onClose: () => { if (!submitting) onCancel() },
+        onClose: onCancel,
         closeLabel: t('close'),
         title: t(isPull ? 'pullOverwriteModalTitle' : 'overwriteModalTitle'),
         description: t(isPull ? 'pullOverwriteModalDesc' : 'overwriteModalDesc', descParams),
         footer: h(React.Fragment, null,
           h(Button, {
             variant: 'outline',
-            disabled: submitting,
             onClick: onCancel,
           }, t('btnCancelOverwrite')),
           h(Button, {
             variant: 'outline',
             className: 'dsh-rc-danger-outline',
-            disabled: submitting,
             onClick: handleConfirm,
-          }, submitting ? t('btnConfirmingOverwrite') : t('btnConfirmOverwrite'))),
+          }, t('btnConfirmOverwrite'))),
       },
       h('div', { className: 'dsh-rc-connected-box', 'data-sync-direction': isPull ? 'pull' : 'push' },
         h('div', { className: 'dsh-rc-kv-row' },
@@ -2500,6 +2534,7 @@ window.__ModuleLoader__.load({
 
       const [selectedPlugin, setSelectedPlugin] = React.useState(() => (localPlugins?.[0]?.name ?? ''))
       const [syncingPlugin, setSyncingPlugin] = React.useState(false)
+      const syncingPluginRef = React.useRef(false)
       const [syncingPluginName, setSyncingPluginName] = React.useState('')
       const [syncOrigin, setSyncOrigin] = React.useState('row')
       const [syncNotice, setSyncNotice] = React.useState(null)
@@ -2640,8 +2675,9 @@ window.__ModuleLoader__.load({
         } catch {}
       }
 
-      const triggerSyncPlugin = async (pluginNameToSync, direction = 'push', origin = 'row') => {
-        if (!pluginNameToSync || syncingPlugin) return
+      const triggerSyncPlugin = async (pluginNameToSync, direction = 'push', origin = 'row', force = false) => {
+        if (!pluginNameToSync || syncingPluginRef.current) return
+        syncingPluginRef.current = true
         setSyncingPlugin(true)
         setSyncOrigin(origin)
         setSyncingPluginName(`${direction}:${pluginNameToSync}`)
@@ -2663,9 +2699,8 @@ window.__ModuleLoader__.load({
           return r.restartRequired ? `${base} ${t('syncRestartRequired')}` : base
         }
         try {
-          const res = await onSyncPlugin(item.alias, pluginNameToSync, false, (confirmedResult) => {
-            setSyncNotice(describeSync(confirmedResult))
-            void loadRemoteWorkspaces()
+          const res = await onSyncPlugin(item.alias, pluginNameToSync, force, () => {
+            void triggerSyncPlugin(pluginNameToSync, direction, origin, true)
           }, direction)
           if (res && res.status === 'synced') {
             setSyncNotice(describeSync(res))
@@ -2676,6 +2711,7 @@ window.__ModuleLoader__.load({
             ? t('errHostRouteMissing')
             : (err instanceof Error ? err.message : String(err)))
         } finally {
+          syncingPluginRef.current = false
           setSyncingPlugin(false)
           setSyncingPluginName('')
         }
@@ -2756,24 +2792,35 @@ window.__ModuleLoader__.load({
       const pluginLabel = (p) => (isZh ? p.title?.zh : p.title?.en) || p.name
       const diffPluginButton = ({ name, direction, label, title }) => {
         const busy = syncingPluginName === `${direction}:${name}`
-        return h(Tooltip, { key: name, label: title, side: 'bottom', delayMs: 500 },
+        return h(Tooltip, { key: name, label: busy ? t('btnSyncingPlugin') : title, side: 'bottom', delayMs: 500 },
           h('button', {
             type: 'button',
             className: 'dsh-rc-btn dsh-rc-btn-sm dsh-rc-diff-sync-btn',
             'data-sync-direction': direction,
+            'data-busy': busy ? 'true' : undefined,
+            'aria-busy': busy ? 'true' : undefined,
             disabled: syncingPlugin,
             onClick: () => triggerSyncPlugin(name, direction, 'diff'),
-          }, busy ? `${label}…` : label))
+          },
+          busy && h(SpinnerIcon, { size: 12 }),
+          busy ? `${label}…` : label))
       }
-      const diffDirectionButton = ({ key, name, direction, title }) => h(Tooltip, { key, label: title, side: 'bottom', delayMs: 500 },
-        h('button', {
-          type: 'button',
-          className: 'dsh-rc-icon-btn dsh-rc-icon-btn-sm',
-          'data-sync-direction': direction,
-          disabled: syncingPlugin,
-          'aria-label': title,
-          onClick: () => triggerSyncPlugin(name, direction, 'diff'),
-        }, direction === 'pull' ? h(ArrowDownIcon, { size: 14 }) : h(ArrowUpIcon, { size: 14 })))
+      const diffDirectionButton = ({ key, name, direction, title }) => {
+        const busy = syncingPluginName === `${direction}:${name}`
+        return h(Tooltip, { key, label: busy ? t('btnSyncingPlugin') : title, side: 'bottom', delayMs: 500 },
+          h('button', {
+            type: 'button',
+            className: 'dsh-rc-icon-btn dsh-rc-icon-btn-sm',
+            'data-sync-direction': direction,
+            'data-busy': busy ? 'true' : undefined,
+            'aria-busy': busy ? 'true' : undefined,
+            disabled: syncingPlugin,
+            'aria-label': busy ? t('btnSyncingPlugin') : title,
+            onClick: () => triggerSyncPlugin(name, direction, 'diff'),
+          }, busy
+            ? h(SpinnerIcon, { size: 14 })
+            : (direction === 'pull' ? h(ArrowDownIcon, { size: 14 }) : h(ArrowUpIcon, { size: 14 }))))
+      }
 
       return h('li', {
         className: 'dsh-rc-card',
@@ -2866,7 +2913,9 @@ window.__ModuleLoader__.load({
                 className: 'dsh-rc-btn dsh-rc-btn-primary dsh-rc-btn-sm',
                 disabled: !selectedPlugin || syncingPlugin,
                 onClick: () => triggerSyncPlugin(selectedPlugin),
-              }, syncingPlugin ? t('btnSyncingPlugin') : t('btnSyncPlugin')))
+              },
+              syncingPlugin && h(SpinnerIcon, { size: 12 }),
+              syncingPlugin ? t('btnSyncingPlugin') : t('btnSyncPlugin')))
             : h('span', { className: 'dsh-rc-field-hint' }, t('syncPluginNoLocal'))),
 
         syncOrigin !== 'diff' && syncNotice && h('div', { className: 'dsh-rc-notice', role: 'status' }, syncNotice),
@@ -3000,26 +3049,30 @@ window.__ModuleLoader__.load({
               })))),
           !isDiffCollapsed && pluginDiff.versionMismatches?.length > 0 && h('div', { className: 'dsh-rc-diff-section' },
             h('span', null, t('pluginDiffVersionMismatch')),
-            pluginDiff.versionMismatches.map((vp) => h('div', { key: vp.name, className: 'dsh-rc-diff-row' },
-              h('span', { className: 'dsh-rc-diff-row-name' },
-                t('diffVersionPair', {
-                  name: pluginLabel(vp),
-                  localVersion: vp.localVersion,
-                  remoteVersion: vp.remoteVersion,
-                })),
-              h('div', { className: 'dsh-rc-diff-tags' },
-                diffDirectionButton({
-                  key: 'push',
-                  name: vp.name,
-                  direction: 'push',
-                  title: t('diffPushTitle', { name: `${vp.name} (v${vp.localVersion})`, host: item.alias }),
-                }),
-                diffDirectionButton({
-                  key: 'pull',
-                  name: vp.name,
-                  direction: 'pull',
-                  title: t('diffPullTitle', { name: `${vp.name} (v${vp.remoteVersion})`, host: item.alias }),
-                })))))),
+            pluginDiff.versionMismatches.map((vp) => {
+              const rowBusy = syncingPluginName === `push:${vp.name}` || syncingPluginName === `pull:${vp.name}`
+              return h('div', { key: vp.name, className: 'dsh-rc-diff-row', 'data-busy': rowBusy ? 'true' : undefined },
+                h('span', { className: 'dsh-rc-diff-row-name' },
+                  t('diffVersionPair', {
+                    name: pluginLabel(vp),
+                    localVersion: vp.localVersion,
+                    remoteVersion: vp.remoteVersion,
+                  })),
+                h('div', { className: 'dsh-rc-diff-tags' },
+                  rowBusy && h('span', { className: 'dsh-rc-diff-sync-status', role: 'status' }, t('btnSyncingPlugin')),
+                  diffDirectionButton({
+                    key: 'push',
+                    name: vp.name,
+                    direction: 'push',
+                    title: t('diffPushTitle', { name: `${vp.name} (v${vp.localVersion})`, host: item.alias }),
+                  }),
+                  diffDirectionButton({
+                    key: 'pull',
+                    name: vp.name,
+                    direction: 'pull',
+                    title: t('diffPullTitle', { name: `${vp.name} (v${vp.remoteVersion})`, host: item.alias }),
+                  })))
+            }))),
 
         syncOrigin === 'diff' && syncNotice && h('div', { className: 'dsh-rc-notice', role: 'status' }, syncNotice),
         syncOrigin === 'diff' && syncError && h('div', { className: 'dsh-rc-error-inline', role: 'alert' }, syncError),
@@ -4385,14 +4438,14 @@ window.__ModuleLoader__.load({
             }
           }
 
-          const handleSyncPlugin = async (host, pluginName, force = false, onForceComplete, direction = 'push') => {
+          const handleSyncPlugin = async (host, pluginName, force = false, onConfirmOverwrite, direction = 'push') => {
             const route = direction === 'pull' ? 'pull-plugin' : 'sync-plugin'
             const res = await callHost(route, { host, pluginName, force })
             if (res && res.status === 'confirm_required') {
               setOverwriteModalInfo({
                 ...res,
                 direction: res.direction || direction,
-                onForceComplete,
+                onConfirmOverwrite,
               })
             }
             if (res && res.status === 'synced' && direction === 'pull') {
@@ -4401,22 +4454,10 @@ window.__ModuleLoader__.load({
             return res
           }
 
-          const handleConfirmOverwrite = async (info) => {
-            setActionError(null)
-            try {
-              const res = await callHost(info.direction === 'pull' ? 'pull-plugin' : 'sync-plugin', {
-                host: info.host,
-                pluginName: info.pluginName,
-                force: true,
-              })
-              setOverwriteModalInfo(null)
-              if (res && res.status === 'synced' && typeof info.onForceComplete === 'function') {
-                info.onForceComplete(res)
-              }
-              await fetchHosts(false)
-            } catch (err) {
-              setOverwriteModalInfo(null)
-              setActionError(err instanceof Error ? err.message : String(err))
+          const handleConfirmOverwrite = (info) => {
+            setOverwriteModalInfo(null)
+            if (typeof info?.onConfirmOverwrite === 'function') {
+              info.onConfirmOverwrite()
             }
           }
 

@@ -189,10 +189,13 @@ Match host 203.0.113.*
       profile: 'custom-profile',
     })
     assert.equal(script.includes("DSH_VERSION='0.3.0-rc.2'"), true)
-    assert.ok(script.includes("NODE_FALLBACK_VER='v24.22.3'"))
+    assert.ok(script.includes("NODE_FALLBACK_VER='v26.15.0'"))
+    assert.ok(script.includes('resolve_latest_lts_node()'))
+    assert.ok(script.includes('resolve_remote_node_sha256()'))
+    assert.ok(script.includes('NODE_INSTALL_CANDIDATES="$LATEST_LTS_VER $NODE_FALLBACK_VER"'))
     // Exercise the actual node -e probe with simulated remote runtimes.
     const probe = new Function('process', script.match(/"\$CAND_NODE" -e "([^"]+)"/)[1])
-    for (const node of ['24.14.0', '24.22.2', '25.9.0', '26.13.0', '24.22.3', '24.23.0', '26.13.1', '27.0.0']) {
+    for (const node of ['24.14.0', '24.22.2', '25.9.0', '26.13.0', '24.22.3', '24.23.0', '26.13.1', '26.15.0', '27.0.0']) {
       let status
       probe({ versions: { node }, exit(code) { status = code } })
       assert.equal(status, ['24.14.0', '24.22.2', '25.9.0', '26.13.0'].includes(node) ? 1 : 0, node)
@@ -1871,8 +1874,8 @@ Match host 203.0.113.*
     assert.equal(ask.kind, 'ask')
 
     const { script } = buildRemoteBootstrapScript({ dshVersion: '0.2.2-rc.5', remotePort: 3080, localPort: 54321 })
-    assert.ok(script.includes(`NODE_SHA256_X64='${NODE_TARBALL_SHA256['v24.22.3'].x64}'`))
-    assert.ok(script.includes(`NODE_SHA256_ARM64='${NODE_TARBALL_SHA256['v24.22.3'].arm64}'`))
+    assert.ok(script.includes(`NODE_SHA256_X64='${NODE_TARBALL_SHA256['v26.15.0'].x64}'`))
+    assert.ok(script.includes(`NODE_SHA256_ARM64='${NODE_TARBALL_SHA256['v26.15.0'].arm64}'`))
     assert.ok(script.includes('ACTUAL_SHA256'))
     const unpinned = buildRemoteBootstrapScript({ dshVersion: '0.2.2-rc.5', remotePort: 3080, localPort: 54321, nodeFallbackVersion: 'v99.0.0' }).script
     assert.ok(unpinned.includes("NODE_SHA256_X64=''"), 'Unpinned Node versions carry no digest and are refused at install time')
@@ -2118,6 +2121,311 @@ Match host 203.0.113.*
         true,
         'Remote workspaces in Workspaces list must render the VS Code-style remote corner badge',
       )
+
+      // Verify that confirming PluginOverwriteModal immediately closes the modal and reflects
+      // synchronization progress on the outer HostCard while the force sync RPC is still in flight.
+      {
+        const stateCells = []
+        const refCells = []
+        let cursor = 0
+        let refCursor = 0
+        const prevDoc = globalThis.document
+        const prevFetch = globalThis.fetch
+        globalThis.document = { baseURI: 'http://127.0.0.1:3080/' }
+        const effectCleanups = []
+
+        let resolveForceSync = null
+        const fetchCalls = []
+        globalThis.fetch = async (url, init) => {
+          const body = init?.body ? JSON.parse(init.body) : {}
+          fetchCalls.push({ url: String(url), body })
+          if (String(url).endsWith('/list') || String(url).endsWith('/model-catalog')) {
+            return {
+              status: 200,
+              async json() {
+                return {
+                  ok: true,
+                  value: {
+                    configExists: true,
+                    dshVersion: '0.3.0-rc.2',
+                    localPlugins: [{ name: 'demo-plugin', version: '2.0.0', sourceKind: 'npm', title: { en: 'Demo Plugin', zh: '演示插件' } }],
+                    hosts: [{
+                      alias: 'gpu-box',
+                      hostName: '10.0.0.1',
+                      user: 'ubuntu',
+                      sshPort: 22,
+                      status: 'connected',
+                      activeLocalPort: 41000,
+                      activeRemotePort: 3080,
+                      activeProfile: 'web',
+                      config: { remotePort: 3080, localPort: 0, profile: 'web' },
+                    }],
+                  },
+                }
+              },
+            }
+          }
+          if (String(url).endsWith('/remote-workspaces')) {
+            return {
+              status: 200,
+              async json() {
+                return {
+                  ok: true,
+                  value: {
+                    workspaces: [],
+                    pluginDiff: {
+                      missingOnRemote: [],
+                      missingOnLocal: [],
+                      versionMismatches: [{
+                        name: 'demo-plugin',
+                        localVersion: '2.0.0',
+                        remoteVersion: '1.0.0',
+                        sourceKind: 'npm',
+                        title: { en: 'Demo Plugin', zh: '演示插件' },
+                      }],
+                    },
+                  },
+                }
+              },
+            }
+          }
+          if (String(url).endsWith('/sync-plugin')) {
+            if (!body.force) {
+              return {
+                status: 200,
+                async json() {
+                  return {
+                    ok: true,
+                    value: {
+                      status: 'confirm_required',
+                      direction: 'push',
+                      host: 'gpu-box',
+                      profile: 'web',
+                      pluginName: 'demo-plugin',
+                      sourceKind: 'npm',
+                      localVersion: '2.0.0',
+                      remoteVersion: '1.0.0',
+                    },
+                  }
+                },
+              }
+            }
+            return new Promise((resolve) => {
+              resolveForceSync = () => resolve({
+                status: 200,
+                async json() {
+                  return {
+                    ok: true,
+                    value: {
+                      status: 'synced',
+                      direction: 'push',
+                      host: 'gpu-box',
+                      profile: 'web',
+                      pluginName: 'demo-plugin',
+                      sourceKind: 'npm',
+                      localVersion: '2.0.0',
+                      installedVersion: '2.0.0',
+                      reinstalled: true,
+                    },
+                  }
+                },
+              })
+            })
+          }
+          throw new Error(`Unexpected fetch URL in test: ${url}`)
+        }
+
+        try {
+          const pendingEffects = []
+          const effectDeps = []
+          let effectCursor = 0
+          const statefulReact = {
+            Fragment: Symbol('Fragment'),
+            createElement: (type, props, ...children) => ({
+              type,
+              props: props || {},
+              children: children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false),
+            }),
+            useState: (init) => {
+              const idx = cursor++
+              if (!(idx in stateCells)) {
+                stateCells[idx] = typeof init === 'function' ? init() : init
+              }
+              const setState = (next) => {
+                stateCells[idx] = typeof next === 'function' ? next(stateCells[idx]) : next
+              }
+              return [stateCells[idx], setState]
+            },
+            useEffect: (cb, deps) => {
+              const idx = effectCursor++
+              const prev = effectDeps[idx]
+              const changed = !prev || !deps || deps.length !== prev.length || deps.some((d, i) => d !== prev[i])
+              if (changed) {
+                effectDeps[idx] = deps
+                pendingEffects.push(cb)
+              }
+            },
+            useCallback: (cb) => cb,
+            useRef: (init) => {
+              const idx = refCursor++
+              if (!(idx in refCells)) {
+                refCells[idx] = { current: init }
+              }
+              return refCells[idx]
+            },
+          }
+          const statefulPlugin = registeredModule.factory((spec) => {
+            if (spec === 'react') return statefulReact
+            if (spec === 'react-dom') return { createPortal: (el) => el }
+            if (spec === '@deepseek-ai/dsh-client-ui-primitives') {
+              return {
+                ...mockUiPrimitives,
+                Tooltip: 'Tooltip',
+                Modal: 'Modal',
+                Button: 'Button',
+              }
+            }
+            throw new Error(`Unexpected require: ${spec}`)
+          })
+          const slots = []
+          statefulPlugin.apply({
+            effect: (cb) => cb(),
+            locale: { register: () => () => {}, bind: () => (k) => k },
+            slots: {
+              inject: (_slot, cb) => {
+                const res = cb()
+                if (res && typeof res[Symbol.iterator] === 'function') {
+                  for (const _ of res) { /* drain */ }
+                }
+                return () => {}
+              },
+              register: (spec, comp) => {
+                slots.push({ spec, comp })
+                return () => {}
+              },
+            },
+            get: () => undefined,
+          })
+          const mainSlot = slots.find((s) => s.spec.name === 'main')
+          assert.ok(mainSlot, 'main slot must be registered')
+
+          const expandTree = (node) => {
+            if (!node || typeof node !== 'object') return node
+            if (typeof node.type === 'function') {
+              const rendered = node.type({ ...node.props, children: node.children })
+              return expandTree(rendered)
+            }
+            return {
+              ...node,
+              props: {
+                ...node.props,
+                footer: node.props?.footer ? expandTree(node.props.footer) : node.props?.footer,
+              },
+              children: (node.children || []).map(expandTree).flat(Infinity).filter(Boolean),
+            }
+          }
+          const renderPanel = () => {
+            cursor = 0
+            refCursor = 0
+            effectCursor = 0
+            return expandTree(mainSlot.comp())
+          }
+          const flushEffects = async () => {
+            while (pendingEffects.length > 0) {
+              const fn = pendingEffects.shift()
+              const cleanup = fn()
+              if (typeof cleanup === 'function') effectCleanups.push(cleanup)
+            }
+            await new Promise((r) => setTimeout(r, 20))
+          }
+          const findNodes = (node, pred, acc = []) => {
+            if (!node || typeof node !== 'object') return acc
+            if (pred(node)) acc.push(node)
+            if (node.props?.footer) findNodes(node.props.footer, pred, acc)
+            for (const child of node.children || []) findNodes(child, pred, acc)
+            return acc
+          }
+
+          // Initial render + effect pass loads /hosts, second render + effect pass loads /remote-workspaces
+          renderPanel()
+          await flushEffects()
+          renderPanel()
+          await flushEffects()
+          let tree = renderPanel()
+          const pushBtns = findNodes(
+            tree,
+            (n) => n.type === 'button' && n.props?.['data-sync-direction'] === 'push' && n.props?.className?.includes('dsh-rc-icon-btn'),
+          )
+          assert.equal(pushBtns.length, 1, 'versionMismatches must render the push direction icon button')
+
+          // Step 1: Click push button -> calls sync-plugin with force: false -> opens PluginOverwriteModal
+          await pushBtns[0].props.onClick()
+          tree = renderPanel()
+          const overwriteModals = findNodes(
+            tree,
+            (n) => n.props?.title === 'overwriteModalTitle' && n.props?.open === true,
+          )
+          assert.equal(overwriteModals.length, 1, 'PluginOverwriteModal must open on confirm_required')
+
+          // Find the confirm button inside the modal footer
+          const confirmBtns = findNodes(
+            overwriteModals[0],
+            (n) => n.props?.className === 'dsh-rc-danger-outline' && typeof n.props?.onClick === 'function',
+          )
+          assert.equal(confirmBtns.length, 1, 'PluginOverwriteModal must render the confirm button')
+
+          // Step 2: Click confirm -> modal must close IMMEDIATELY while force: true sync is still pending!
+          confirmBtns[0].props.onClick()
+          tree = renderPanel()
+          const modalsDuringSync = findNodes(
+            tree,
+            (n) => n.props?.title === 'overwriteModalTitle' && n.props?.open === true,
+          )
+          assert.equal(
+            modalsDuringSync.length,
+            0,
+            'PluginOverwriteModal must close immediately upon clicking confirm without waiting for sync completion',
+          )
+          assert.equal(typeof resolveForceSync, 'function', 'force: true sync request must be in flight')
+
+          // Outer HostCard must reflect synchronization progress while force: true request is in flight
+          const busyPushBtns = findNodes(
+            tree,
+            (n) => n.type === 'button' && n.props?.['data-sync-direction'] === 'push' && n.props?.['data-busy'] === 'true',
+          )
+          assert.equal(busyPushBtns.length, 1, 'Outer direction button must show data-busy="true" while syncing')
+          const diffSyncStatuses = findNodes(
+            tree,
+            (n) => n.props?.className === 'dsh-rc-diff-sync-status',
+          )
+          assert.equal(diffSyncStatuses.length, 1, 'Outer version-mismatch row must display syncing status text')
+
+          // Step 3: Complete the force: true sync -> busy state clears and notice appears on HostCard
+          resolveForceSync()
+          await new Promise((r) => setTimeout(r, 20))
+          tree = renderPanel()
+          const busyAfterDone = findNodes(
+            tree,
+            (n) => n.type === 'button' && n.props?.['data-busy'] === 'true',
+          )
+          assert.equal(busyAfterDone.length, 0, 'Busy state must clear after force sync completes')
+          const notices = findNodes(
+            tree,
+            (n) => n.props?.className === 'dsh-rc-notice',
+          )
+          assert.equal(notices.length, 1, 'Success notice must render on the outer HostCard after force sync')
+        } finally {
+          while (effectCleanups.length > 0) {
+            const cleanup = effectCleanups.pop()
+            try { cleanup() } catch {}
+          }
+          if (prevDoc === undefined) delete globalThis.document
+          else globalThis.document = prevDoc
+          if (prevFetch === undefined) delete globalThis.fetch
+          else globalThis.fetch = prevFetch
+        }
+      }
+
       assert.equal(validateHostAlias('prod-gpu'), 'prod-gpu')
       assert.throws(() => validateHostAlias('-oProxyCommand=evil'), /cannot start with "-"/)
       assert.throws(() => validateHostAlias('bad:host'), /forbidden characters/)
