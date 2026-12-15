@@ -1050,45 +1050,15 @@ test_node_candidate() {
     return 1
   fi
   CAND_DIR=$(dirname "$CAND_NODE")
-  if [ ! -x "$CAND_DIR/npm" ] && ! command -v npm >/dev/null 2>&1; then
+  if [ ! -x "$CAND_DIR/npm" ]; then
     return 1
   fi
   "$CAND_NODE" -e "const [maj,min,patch]=process.versions.node.split('.').map(Number);const atLeast=(m,p)=>min>m||(min===m&&patch>=p);process.exit((maj===24&&atLeast(22,3))||(maj===26&&atLeast(13,1))||maj>26?0:1)" >/dev/null 2>&1
 }
 
 SELECTED_NODE=""
-if [ "$FORCE_INSTALL_NODE" != "1" ]; then
-  for CAND in \\
-    "$(command -v node 2>/dev/null || true)" \\
-    "$BASE_DIR/node/current/bin/node" \\
-    "$HOME/.volta/bin/node" \\
-    "$HOME/.local/bin/node" \\
-    "/usr/local/bin/node" \\
-    "/usr/bin/node"
-  do
-    if [ -n "$CAND" ] && test_node_candidate "$CAND"; then
-      SELECTED_NODE="$CAND"
-      break
-    fi
-  done
-
-  if [ -z "$SELECTED_NODE" ] && [ -d "$HOME/.nvm/versions/node" ]; then
-    for CAND in $(ls -1d "$HOME/.nvm/versions/node"/*/bin/node 2>/dev/null | sort -V -r); do
-      if test_node_candidate "$CAND"; then
-        SELECTED_NODE="$CAND"
-        break
-      fi
-    done
-  fi
-
-  if [ -z "$SELECTED_NODE" ] && [ -d "$HOME/.local/share/fnm/node-versions" ]; then
-    for CAND in $(ls -1d "$HOME/.local/share/fnm/node-versions"/*/installation/bin/node 2>/dev/null | sort -V -r); do
-      if test_node_candidate "$CAND"; then
-        SELECTED_NODE="$CAND"
-        break
-      fi
-    done
-  fi
+if [ "$FORCE_INSTALL_NODE" != "1" ] && test_node_candidate "$BASE_DIR/node/current/bin/node"; then
+  SELECTED_NODE="$BASE_DIR/node/current/bin/node"
 fi
 
 if [ -z "$SELECTED_NODE" ]; then

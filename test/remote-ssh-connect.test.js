@@ -193,6 +193,11 @@ Match host 203.0.113.*
     assert.ok(script.includes('resolve_latest_lts_node()'))
     assert.ok(script.includes('resolve_remote_node_sha256()'))
     assert.ok(script.includes('NODE_INSTALL_CANDIDATES="$LATEST_LTS_VER $NODE_FALLBACK_VER"'))
+    assert.ok(script.includes('test_node_candidate "$BASE_DIR/node/current/bin/node"'))
+    assert.equal(script.includes('command -v node'), false, 'bootstrap only probes ~/.dsh-remote-ssh-connect/node/current/bin/node')
+    assert.equal(script.includes('.nvm/versions/node'), false)
+    assert.equal(script.includes('fnm/node-versions'), false)
+    assert.equal(script.includes('.volta/bin/node'), false)
     // Exercise the actual node -e probe with simulated remote runtimes.
     const probe = new Function('process', script.match(/"\$CAND_NODE" -e "([^"]+)"/)[1])
     for (const node of ['24.14.0', '24.22.2', '25.9.0', '26.13.0', '24.22.3', '24.23.0', '26.13.1', '26.15.0', '27.0.0']) {
