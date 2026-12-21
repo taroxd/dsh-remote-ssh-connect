@@ -1099,6 +1099,9 @@ export class RemoteHostGatewayClient {
         }
       } catch {
         /* retry */
+      } finally {
+        this.bridge._clearRemoteWaterfalls(this.host, this.remoteEventClientId)
+        this.remoteEventClientId = null
       }
       if (this.disposed || this.lifetime.signal.aborted) return
       await new Promise((r) => setTimeout(r, 1500))
@@ -1162,6 +1165,7 @@ export class RemoteHostGatewayClient {
 
   dispose() {
     this.disposed = true
+    this.bridge._clearRemoteWaterfalls(this.host, this.remoteEventClientId)
     this.lifetime.abort()
     for (const [, q] of this.activeStreams) {
       q.end()
@@ -1213,7 +1217,7 @@ export class RemoteWorkspaceBridge {
     /** @type {Set<AsyncStreamQueue>} active local $events followers */
     this.eventFollowers = new Set()
 
-    /** @type {Map<string, { host: string, remoteClientId: string }>} eventId -> remote info */
+    // Local delivery IDs are distinct from remote IDs across hosts and reconnects.
     this.pendingWaterfalls = new Map()
 
     this.localWorkspaceBaseline = {
@@ -2086,17 +2090,81 @@ export class RemoteWorkspaceBridge {
   }
 
   _handleRemoteWaterfallFrame(host, remoteClientId, frame) {
-    if (frame?.eventId && remoteClientId) {
-      this.pendingWaterfalls.set(frame.eventId, { host, remoteClientId })
+    if (!frame?.eventId || !remoteClientId) return
+    const pending = { host, remoteClientId, frame, id: randomUUID(), deliveries: new Set() }
+    this.pendingWaterfalls.set(pending.id, pending)
+    for (const client of this.attachedGateway?.remoteEventClients?.values() ?? []) {
+      this._deliverWaterfall(pending, client)
     }
-    this._broadcastEventFrame(frame)
   }
 
-  _handleRemoteCancelFrame(_host, frame) {
-    if (frame?.eventId) {
-      this.pendingWaterfalls.delete(frame.eventId)
+  _deliverWaterfall(pending, client) {
+    // Use the gateway's own queues for both pre-existing and newly opened windows.
+    if (!client?.answers || client.signal.aborted || pending.sending || pending.deliveries.has(client.id)) return
+    pending.deliveries.add(client.id)
+    client.queue.push({ ...pending.frame, eventId: pending.id })
+  }
+
+  _finishWaterfall(pending) {
+    if (!this.pendingWaterfalls.delete(pending.id)) return
+    for (const id of pending.deliveries) {
+      this.attachedGateway?.remoteEventClients?.get(id)?.queue.push({ type: 'cancel', eventId: pending.id })
     }
-    this._broadcastEventFrame(frame)
+  }
+
+  _clearRemoteWaterfalls(host, remoteClientId) {
+    for (const pending of this.pendingWaterfalls.values()) {
+      if (pending.host === host && pending.remoteClientId === remoteClientId) this._finishWaterfall(pending)
+    }
+  }
+
+  _handleRemoteCancelFrame(host, frame) {
+    for (const pending of this.pendingWaterfalls.values()) {
+      if (pending.host === host && pending.frame.eventId === frame.eventId) this._finishWaterfall(pending)
+    }
+  }
+
+  async _answerWaterfall(pending, args, peer, signal) {
+    const clients = this.attachedGateway?.remoteEventClients
+    const sender = clients?.get(args.clientId)
+    if (!sender?.answers || sender.peer !== peer || sender.signal.aborted || !pending.deliveries.has(args.clientId)) {
+      return { ok: false, error: { code: 'gateway/interactions-forbidden', message: 'No active delivery for this client.', details: {} } }
+    }
+    if (pending.sending) return pending.sending
+    // All local windows share one upstream delivery. A pass from one window
+    // must not consume another window's opportunity to answer.
+    if (args.outcome?.kind === 'next') {
+      for (const id of pending.deliveries) {
+        const other = clients.get(id)
+        if (id !== sender.id && other && !other.signal.aborted) {
+          pending.deliveries.delete(sender.id)
+          return { ok: true, value: undefined }
+        }
+      }
+    }
+    const client = this.hostClients.get(pending.host)
+    if (!client || client.disposed || client.remoteEventClientId !== pending.remoteClientId) {
+      return { ok: false, error: { code: 'gateway/unavailable', message: 'Remote event stream disconnected.', details: {} } }
+    }
+    try {
+      pending.sending = client.callRpc('$events/result', {
+        clientId: pending.remoteClientId, eventId: pending.frame.eventId, outcome: args.outcome,
+      }, signal)
+      const result = await pending.sending
+      if (result.ok) {
+        pending.deliveries.delete(sender.id)
+        this._finishWaterfall(pending)
+      }
+      return result
+    } finally {
+      pending.sending = null
+      // The UI dismisses a submitted card before the HTTP response. Give a
+      // failed human decision a fresh delivery, never auto-repeat the decision.
+      if (this.pendingWaterfalls.has(pending.id) && args.outcome?.kind === 'result') {
+        this._finishWaterfall(pending)
+        this._handleRemoteWaterfallFrame(pending.host, pending.remoteClientId, pending.frame)
+      }
+    }
   }
 
   getCombinedArchivedSessionIds() {
@@ -2229,17 +2297,7 @@ export class RemoteWorkspaceBridge {
     if (endpoint === '$events/result') {
       const eventId = args?.eventId
       const pending = eventId ? this.pendingWaterfalls.get(eventId) : undefined
-      if (pending) {
-        this.pendingWaterfalls.delete(eventId)
-        const client = this.hostClients.get(pending.host)
-        if (!client || client.disposed) {
-          return { ok: true, value: undefined }
-        }
-        return client.callRpc('$events/result', {
-          ...args,
-          clientId: pending.remoteClientId,
-        }, signal)
-      }
+      if (pending) return this._answerWaterfall(pending, args, peer, signal)
       return undefined
     }
 
@@ -2685,6 +2743,7 @@ export class RemoteWorkspaceBridge {
 
   async _openMergedEventsStream(payload, uplink, peer, signal, control, uplinkWindow, openLocalStream) {
     const localStream = await openLocalStream('$events', payload, uplink, peer, signal, control, uplinkWindow)
+    let clientId
     const queue = new AsyncStreamQueue(() => {
       this.eventFollowers.delete(queue)
     })
@@ -2695,12 +2754,18 @@ export class RemoteWorkspaceBridge {
         for await (const frame of localStream) {
           if (signal?.aborted) break
           queue.push(frame)
+          if (frame.type === 'ready') {
+            clientId = frame.clientId
+            const client = this.attachedGateway?.remoteEventClients?.get(clientId)
+            for (const pending of this.pendingWaterfalls.values()) this._deliverWaterfall(pending, client)
+          }
         }
         queue.end()
       } catch (err) {
         queue.fail(err)
       } finally {
         this.eventFollowers.delete(queue)
+        for (const pending of this.pendingWaterfalls.values()) pending.deliveries.delete(clientId)
       }
     })()
 
@@ -2772,6 +2837,7 @@ export class RemoteWorkspaceBridge {
   }
 
   dispose() {
+    for (const pending of this.pendingWaterfalls.values()) this._finishWaterfall(pending)
     this.detachHostControllers()
     for (const client of this.hostClients.values()) {
       client.dispose()

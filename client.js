@@ -514,6 +514,15 @@ window.__ModuleLoader__.load({
   cursor: default;
 }
 
+.dsh-rc-header-pill,
+.dsh-rc-btn,
+.dsh-rc-icon-btn,
+.dsh-rc-diff-toggle-btn,
+.dsh-rc-diff-sync-btn,
+.dsh-rc-input,
+.dsh-rc-select {
+  font-family: inherit;
+}
 .dsh-rc-header-pill {
   display: inline-flex;
   align-items: center;
@@ -744,7 +753,6 @@ window.__ModuleLoader__.load({
 .dsh-rc-host-target {
   font-size: 12px;
   color: var(--dsw-alias-label-secondary);
-  font-family: monospace;
 }
 .dsh-rc-actions {
   display: flex;
@@ -774,7 +782,6 @@ window.__ModuleLoader__.load({
 }
 .dsh-rc-kv-val {
   color: var(--dsw-alias-label-primary);
-  font-family: monospace;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -957,7 +964,6 @@ window.__ModuleLoader__.load({
 .dsh-rc-url-link {
   color: var(--dsw-alias-brand-primary);
   text-decoration: underline;
-  font-family: monospace;
   word-break: break-all;
 }
 .dsh-rc-progress-box {
@@ -972,7 +978,6 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-primary);
 }
 .dsh-rc-log-line {
-  font-family: monospace;
   font-size: 11.5px;
   color: var(--dsw-alias-label-secondary);
   white-space: nowrap;
@@ -1121,7 +1126,6 @@ window.__ModuleLoader__.load({
   border-radius: 6px;
   background: var(--dsw-alias-bg-layer-1);
   border: 1px solid var(--dsw-alias-border-l1);
-  font-family: monospace;
   font-size: 12.5px;
   word-break: break-word;
 }

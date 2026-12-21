@@ -25,6 +25,7 @@ import {
   describeToolApproval,
   NODE_TARBALL_SHA256,
   registerAgentTool,
+  RemoteHostGatewayClient,
   RemoteWorkspaceBridge,
   normalizeHostConfig,
   normalizeProjectionFrame,
@@ -52,6 +53,92 @@ async function waitFor(predicate, timeoutMs = 5000) {
 }
 
 async function runTests() {
+  {
+    const bridge = new RemoteWorkspaceBridge()
+    const windows = new Map()
+    bridge.attachHostControllers({ gateway: { remoteEventClients: windows } })
+    const addWindow = (id) => {
+      const window = { id, answers: true, queue: [], peer: {}, signal: new AbortController().signal }
+      windows.set(id, window)
+      return window
+    }
+    const sent = []
+    let fail = false
+    const remote = new RemoteHostGatewayClient({
+      host: 'box', bridge, url: 'http://127.0.0.1:3080/',
+      fetchImpl: async (url, options) => {
+        assert.equal(url, 'http://127.0.0.1:3080/api/$events/result')
+        sent.push(JSON.parse(options.body).payload.args)
+        return Response.json({ type: 'server-response', result: { ok: !fail } })
+      },
+    })
+    remote.authCookie = 'dsh-auth-test=synthetic'
+    remote.remoteEventClientId = 'upstream'
+    bridge.hostClients.set('box', remote)
+    const frame = { type: 'waterfall', eventId: 'review', event: 'user-questions/request', agentId: 'agent', request: {} }
+    const offer = () => bridge._handleRemoteWaterfallFrame('box', 'upstream', frame)
+    const approval = { kind: 'result', value: { answers: [{ id: 'review', selected: ['Approve'] }] } }
+    const answer = (window, outcome = approval, peer = window.peer) => bridge.interceptRpc('$events/result', {
+      args: { eventId: window.queue.at(-1).eventId, clientId: window.id, outcome },
+    }, undefined, peer)
+
+    const front = addWindow('front')
+    const back = addWindow('back')
+    offer()
+    assert.equal((await answer(front, approval, {})).ok, false)
+    assert.equal((await answer(back, { kind: 'next' })).ok, true)
+    assert.equal(sent.length, 0)
+    windows.delete('back')
+    const replies = await Promise.all([answer(front), answer(front)])
+    assert.ok(replies.every(r => r.ok))
+    assert.deepEqual(sent, [{ clientId: 'upstream', eventId: 'review', outcome: approval }])
+    assert.equal(bridge.pendingWaterfalls.size, 0)
+
+    fail = true
+    offer()
+    const first = front.queue.at(-1)
+    assert.equal((await answer(front)).ok, false)
+    assert.equal(front.queue.at(-1).type, 'waterfall')
+    assert.notEqual(front.queue.at(-1).eventId, first.eventId)
+    fail = false
+    assert.equal((await answer(front)).ok, true)
+    assert.deepEqual(sent[2], sent[0])
+
+    const second = addWindow('second')
+    offer()
+    await answer(front, { kind: 'next' })
+    await answer(second, { kind: 'next' })
+    assert.equal(sent.length, 4)
+    assert.deepEqual(sent.at(-1).outcome, { kind: 'next' })
+    offer()
+    await answer(second, { kind: 'rejected', error: { name: 'Error', message: 'Dismissed' } })
+    assert.equal(sent.at(-1).outcome.kind, 'rejected')
+    assert.equal(front.queue.at(-1).type, 'cancel')
+
+    windows.clear()
+    offer()
+    const fresh = addWindow('fresh')
+    const closed = Promise.withResolvers()
+    const stream = await bridge.interceptStream('$events', {}, null, fresh.peer, fresh.signal, null, null,
+      async function* () {
+        yield { type: 'ready', clientId: fresh.id }
+        await closed.promise
+      })
+    const items = stream[Symbol.asyncIterator]()
+    assert.equal((await items.next()).value.type, 'ready')
+    assert.equal(fresh.queue.at(-1).type, 'waterfall')
+    bridge._handleRemoteCancelFrame('other', frame)
+    assert.equal(bridge.pendingWaterfalls.size, 1)
+    remote.remoteEventClientId = null
+    assert.equal((await answer(fresh)).ok, false)
+    bridge._clearRemoteWaterfalls('box', 'upstream')
+    assert.equal(fresh.queue.at(-1).type, 'cancel')
+    assert.equal(bridge.pendingWaterfalls.size, 0)
+    closed.resolve()
+    assert.equal((await items.next()).done, true)
+    assert.equal(await bridge.interceptRpc('$events/result', { args: { eventId: 'local' } }), undefined)
+    bridge.dispose()
+  }
   // 1. SSH config parsing & wildcard exclusion (VS Code Remote-SSH rules)
   {
     const sampleConfig = `

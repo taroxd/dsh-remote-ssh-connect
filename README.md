@@ -2,7 +2,7 @@
 
 Connect DeepSeek Harness (DSH) to remote Linux hosts over SSH. Manage connections from the sidebar, provision matching DSH runtimes automatically on remote machines, sync plugins in both directions, and work with remote workspaces and sessions directly from your local DSH interface.
 
-Version 1.4.3 targets DSH `^0.3.0-rc.2`. For DSH 0.2.x, use plugin version 1.3.0. The remote bootstrap manages its own Node.js runtime under `~/.dsh-remote-ssh-connect/node`: if a copy is already installed there and satisfies DSH's Node.js requirement (`^24.22.3 || >=26.13.1`), it is reused without upgrading on every LTS point release; otherwise the bootstrap installs the latest Node.js LTS release (falling back to a verified copy of 26.15.1).
+Version 1.4.4 targets DSH `^0.3.0-rc.2`. For DSH 0.2.x, use plugin version 1.3.0. The remote bootstrap manages its own Node.js runtime under `~/.dsh-remote-ssh-connect/node`: if a copy is already installed there and satisfies DSH's Node.js requirement (`^24.22.3 || >=26.13.1`), it is reused without upgrading on every LTS point release; otherwise the bootstrap installs the latest Node.js LTS release (falling back to a verified copy of 26.15.1).
 
 ## Features
 
