@@ -189,7 +189,7 @@ Match host 203.0.113.*
       profile: 'custom-profile',
     })
     assert.equal(script.includes("DSH_VERSION='0.3.0-rc.2'"), true)
-    assert.ok(script.includes("NODE_FALLBACK_VER='v26.15.0'"))
+    assert.ok(script.includes("NODE_FALLBACK_VER='v26.15.1'"))
     assert.ok(script.includes('resolve_latest_lts_node()'))
     assert.ok(script.includes('resolve_remote_node_sha256()'))
     assert.ok(script.includes('NODE_INSTALL_CANDIDATES="$LATEST_LTS_VER $NODE_FALLBACK_VER"'))
@@ -1879,8 +1879,8 @@ Match host 203.0.113.*
     assert.equal(ask.kind, 'ask')
 
     const { script } = buildRemoteBootstrapScript({ dshVersion: '0.2.2-rc.5', remotePort: 3080, localPort: 54321 })
-    assert.ok(script.includes(`NODE_SHA256_X64='${NODE_TARBALL_SHA256['v26.15.0'].x64}'`))
-    assert.ok(script.includes(`NODE_SHA256_ARM64='${NODE_TARBALL_SHA256['v26.15.0'].arm64}'`))
+    assert.ok(script.includes(`NODE_SHA256_X64='${NODE_TARBALL_SHA256['v26.15.1'].x64}'`))
+    assert.ok(script.includes(`NODE_SHA256_ARM64='${NODE_TARBALL_SHA256['v26.15.1'].arm64}'`))
     assert.ok(script.includes('ACTUAL_SHA256'))
     const unpinned = buildRemoteBootstrapScript({ dshVersion: '0.2.2-rc.5', remotePort: 3080, localPort: 54321, nodeFallbackVersion: 'v99.0.0' }).script
     assert.ok(unpinned.includes("NODE_SHA256_X64=''"), 'Unpinned Node versions carry no digest and are refused at install time')

@@ -2865,7 +2865,8 @@ window.__ModuleLoader__.load({
 
       isConnecting && h('div', { className: 'dsh-rc-progress-box', role: 'status' },
         h('span', null, phaseLabel(item, t)),
-        item.recentLogs?.length > 0 && h('span', { className: 'dsh-rc-log-line' }, item.recentLogs.at(-1))),
+        (item.phase === 'connecting_ssh' || item.phase === 'awaiting_auth') &&
+          item.recentLogs?.length > 0 && h('span', { className: 'dsh-rc-log-line' }, item.recentLogs.at(-1))),
 
       isConnected && h('div', { className: 'dsh-rc-connected-box' },
         h('div', { className: 'dsh-rc-kv-row' },
