@@ -1,6 +1,6 @@
 {
   "name": "dsh-remote-ssh-connect",
-  "version": "1.4.4",
+  "version": "1.4.5",
   "type": "module",
   "description": "Connect to remote Linux hosts over SSH, provision matching DSH runtimes automatically, and sync plugins, workspaces, and sessions for local control.",
   "license": "MIT",

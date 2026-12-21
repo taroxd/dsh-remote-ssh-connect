@@ -554,6 +554,7 @@ export class RemoteHostGatewayClient {
     this.lifetime = new AbortController()
 
     this.ws = null
+    this.muxCookie = null
     this.wsConnectingPromise = null
     this.streamSeq = 0
     /** @type {Map<string, AsyncStreamQueue>} */
@@ -579,10 +580,15 @@ export class RemoteHostGatewayClient {
 
   async ensureAuthCookie() {
     if (this.authCookie) return this.authCookie
+    this.authCookie ??= await this._exchangeCookie(this.url)
+    return this.authCookie
+  }
+
+  async _exchangeCookie(url) {
     if (this.disposed || typeof this.fetchImpl !== 'function') return null
 
     try {
-      const res = await this.fetchImpl(this.url, {
+      const res = await this.fetchImpl(url, {
         method: 'GET',
         redirect: 'manual',
         headers: { host: this.parsedUrl.host },
@@ -593,10 +599,7 @@ export class RemoteHostGatewayClient {
         : (res.headers?.get?.('set-cookie') ? [res.headers.get('set-cookie')] : [])
       for (const raw of setCookies) {
         const pair = String(raw).split(';')[0].trim()
-        if (pair.startsWith('dsh-auth-')) {
-          this.authCookie = pair
-          return this.authCookie
-        }
+        if (pair.startsWith('dsh-auth-') && pair.split('=')[1]) return pair
       }
     } catch {}
     return null
@@ -620,8 +623,11 @@ export class RemoteHostGatewayClient {
         },
       }
     }
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const cookie = await this.ensureAuthCookie()
+    // Only the Peer that opened the event stream may answer its deliveries.
+    // A browser login or a fresh API login would identify a different Peer.
+    const eventResult = endpoint === '$events/result'
+    for (let attempt = 0; attempt < (eventResult ? 1 : 2); attempt += 1) {
+      const cookie = eventResult ? this.muxCookie : await this.ensureAuthCookie()
       if (!cookie) {
         return {
           ok: false,
@@ -667,7 +673,7 @@ export class RemoteHostGatewayClient {
       }
 
       if (res.status === 401 || res.status === 403) {
-        this.authCookie = null
+        if (!eventResult && this.authCookie === cookie) this.authCookie = null
         continue
       }
 
@@ -745,7 +751,12 @@ export class RemoteHostGatewayClient {
     if (this.wsConnectingPromise) return this.wsConnectingPromise
 
     this.wsConnectingPromise = (async () => {
-      const cookie = await this.ensureAuthCookie()
+      // DSH issues a dedicated answering API Peer for one mux lifetime.
+      const connect = new URL('/connect', this.baseOrigin)
+      connect.searchParams.set('token', this.parsedUrl.searchParams.get('token') ?? '')
+      connect.searchParams.set('interactions', 'answer')
+      const cookie = await this._exchangeCookie(connect.href)
+      if (this.disposed) throw new Error('Remote client disposed during connection')
       if (!cookie) throw new Error(`Cannot open WebSocket to "${this.host}": no auth cookie`)
 
       return new Promise((resolve, reject) => {
@@ -771,6 +782,7 @@ export class RemoteHostGatewayClient {
           settled = true
           clearTimeout(timer)
           this.ws = ws
+          this.muxCookie = cookie
           this.wsConnectingPromise = null
           resolve(ws)
         })
@@ -795,9 +807,9 @@ export class RemoteHostGatewayClient {
             this.wsConnectingPromise = null
             reject(new Error(`WebSocket closed before opening on ${this.host}`))
           }
-          if (this.ws === ws) {
-            this.ws = null
-          }
+          if (this.ws !== ws) return
+          this.ws = null
+          this.muxCookie = null
           const closeErr = new Error(`Remote stream connection to "${this.host}" closed`)
           for (const [, q] of this.activeStreams) {
             q.fail(closeErr)
@@ -1165,6 +1177,7 @@ export class RemoteHostGatewayClient {
 
   dispose() {
     this.disposed = true
+    this.muxCookie = null
     this.bridge._clearRemoteWaterfalls(this.host, this.remoteEventClientId)
     this.lifetime.abort()
     for (const [, q] of this.activeStreams) {
@@ -2124,7 +2137,7 @@ export class RemoteWorkspaceBridge {
     }
   }
 
-  async _answerWaterfall(pending, args, peer, signal) {
+  async _answerWaterfall(pending, args, peer) {
     const clients = this.attachedGateway?.remoteEventClients
     const sender = clients?.get(args.clientId)
     if (!sender?.answers || sender.peer !== peer || sender.signal.aborted || !pending.deliveries.has(args.clientId)) {
@@ -2146,16 +2159,29 @@ export class RemoteWorkspaceBridge {
     if (!client || client.disposed || client.remoteEventClientId !== pending.remoteClientId) {
       return { ok: false, error: { code: 'gateway/unavailable', message: 'Remote event stream disconnected.', details: {} } }
     }
+    // Never log raw RPC errors, credentials or the submitted decision.
+    const reportFailure = (error) => {
+      const code = /^gateway\/[a-z-]{1,64}$/.test(error?.code ?? '') ? error.code : 'gateway/internal'
+      const message = String(error?.message ?? '')
+      const detail = message.match(/Remote HTTP \d+|no active event stream|another Peer|invalid Remote event result|Invalid RPC response|fetch failed|Invalid RPC endpoint|timed out/i)?.[0]
+      console.warn(`[remote-ssh-connect] $events/result failed: ${code}${detail ? ` (${detail})` : ''}`)
+    }
     try {
+      // An accepted decision outlives the browser request that submitted it.
       pending.sending = client.callRpc('$events/result', {
         clientId: pending.remoteClientId, eventId: pending.frame.eventId, outcome: args.outcome,
-      }, signal)
+      }, client.lifetime.signal)
       const result = await pending.sending
       if (result.ok) {
         pending.deliveries.delete(sender.id)
         this._finishWaterfall(pending)
+      } else {
+        reportFailure(result.error)
       }
       return result
+    } catch (error) {
+      reportFailure(error)
+      throw error
     } finally {
       pending.sending = null
       // The UI dismisses a submitted card before the HTTP response. Give a
@@ -2297,7 +2323,7 @@ export class RemoteWorkspaceBridge {
     if (endpoint === '$events/result') {
       const eventId = args?.eventId
       const pending = eventId ? this.pendingWaterfalls.get(eventId) : undefined
-      if (pending) return this._answerWaterfall(pending, args, peer, signal)
+      if (pending) return this._answerWaterfall(pending, args, peer)
       return undefined
     }
 

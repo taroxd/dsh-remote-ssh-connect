@@ -64,23 +64,45 @@ async function runTests() {
     }
     const sent = []
     let fail = false
+    let issued = 0
+    let socketLogin
     const remote = new RemoteHostGatewayClient({
-      host: 'box', bridge, url: 'http://127.0.0.1:3080/',
+      host: 'box', bridge, url: 'http://127.0.0.1:3080/?token=synthetic',
+      createWs: (_, { headers }) => {
+        socketLogin = headers.Cookie
+        const socket = new EventEmitter()
+        socket.readyState = 1
+        socket.close = () => socket.emit('close')
+        queueMicrotask(() => socket.emit('open'))
+        return socket
+      },
       fetchImpl: async (url, options) => {
+        if (options.method === 'GET') {
+          assert.equal(url, 'http://127.0.0.1:3080/connect?token=synthetic&interactions=answer')
+          assert.equal(options.redirect, 'manual')
+          return new Response(null, { status: 302, headers: { 'set-cookie': `dsh-auth-test=api-${++issued}; HttpOnly` } })
+        }
         assert.equal(url, 'http://127.0.0.1:3080/api/$events/result')
         sent.push(JSON.parse(options.body).payload.args)
-        return Response.json({ type: 'server-response', result: { ok: !fail } })
+        options.signal.throwIfAborted()
+        const result = fail || options.headers.cookie !== socketLogin
+          ? { ok: false, error: { code: 'gateway/interactions-forbidden', message: 'Remote event result belongs to another Peer: sensitive' } }
+          : { ok: true }
+        return Response.json({ type: 'server-response', result })
       },
     })
-    remote.authCookie = 'dsh-auth-test=synthetic'
+    const [socket] = await Promise.all([remote._ensureWs(), remote._ensureWs()])
+    assert.equal(socketLogin, 'dsh-auth-test=api-1')
+    assert.equal(issued, 1)
+    remote.authCookie = 'dsh-auth-test=unrelated-browser-login'
     remote.remoteEventClientId = 'upstream'
     bridge.hostClients.set('box', remote)
     const frame = { type: 'waterfall', eventId: 'review', event: 'user-questions/request', agentId: 'agent', request: {} }
     const offer = () => bridge._handleRemoteWaterfallFrame('box', 'upstream', frame)
     const approval = { kind: 'result', value: { answers: [{ id: 'review', selected: ['Approve'] }] } }
-    const answer = (window, outcome = approval, peer = window.peer) => bridge.interceptRpc('$events/result', {
+    const answer = (window, outcome = approval, peer = window.peer, signal) => bridge.interceptRpc('$events/result', {
       args: { eventId: window.queue.at(-1).eventId, clientId: window.id, outcome },
-    }, undefined, peer)
+    }, signal, peer)
 
     const front = addWindow('front')
     const back = addWindow('back')
@@ -94,14 +116,29 @@ async function runTests() {
     assert.deepEqual(sent, [{ clientId: 'upstream', eventId: 'review', outcome: approval }])
     assert.equal(bridge.pendingWaterfalls.size, 0)
 
+    socket.close()
+    assert.equal(remote.muxCookie, null)
+    await remote._ensureWs()
+    assert.equal(socketLogin, 'dsh-auth-test=api-2')
     fail = true
     offer()
     const first = front.queue.at(-1)
-    assert.equal((await answer(front)).ok, false)
+    const warnings = []
+    const warn = console.warn
+    try {
+      console.warn = (...args) => warnings.push(args.join(' '))
+      assert.equal((await answer(front)).ok, false)
+    } finally {
+      console.warn = warn
+    }
+    assert.deepEqual(warnings, ['[remote-ssh-connect] $events/result failed: gateway/interactions-forbidden (another Peer)'])
     assert.equal(front.queue.at(-1).type, 'waterfall')
     assert.notEqual(front.queue.at(-1).eventId, first.eventId)
     fail = false
-    assert.equal((await answer(front)).ok, true)
+    const request = new AbortController()
+    const submitted = answer(front, approval, front.peer, request.signal)
+    request.abort()
+    assert.equal((await submitted).ok, true)
     assert.deepEqual(sent[2], sent[0])
 
     const second = addWindow('second')
@@ -1422,6 +1459,9 @@ Match host 203.0.113.*
 
       const mockFetch = async (urlStr, init = {}) => {
         const u = new URL(urlStr)
+        if (init.method === 'GET' && u.pathname === '/connect') {
+          return new Response(null, { status: 302, headers: { 'set-cookie': 'dsh-auth-ws=v2.api.mock; HttpOnly' } })
+        }
         if (init.method === 'GET' && u.pathname === '/') {
           return new Response(null, {
             status: 303,
