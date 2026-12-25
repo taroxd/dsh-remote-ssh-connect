@@ -152,25 +152,18 @@ export function extractSessionIdFromArgs(args) {
 }
 
 /**
- * Normalize a live `session/control` projection frame to the current wire shape
- * `{ type: 'projection', sessionId, seq, changes: { key, val }[] }`
- * (see the `v0.2.2-alpha.2/projection-event-frames` upgrade guide).
- * A pre-0.2.2 single-key frame `{ key, value, seq }` is converted so local clients
- * only ever receive the current shape. Returns `null` for an unusable frame.
+ * Normalize a live `session/control` projection frame to
+ * `{ type: 'projection', sessionId, seq, changes: { key, val }[] }`.
+ * Returns `null` for an unusable frame.
  * @param {object} frame
  * @returns {{ type: 'projection', sessionId: string, seq: number, changes: { key: string, val: unknown }[] } | null}
  */
 export function normalizeProjectionFrame(frame) {
-  if (!frame || typeof frame !== 'object' || typeof frame.sessionId !== 'string') return null
-  const seq = typeof frame.seq === 'number' ? frame.seq : 0
-  let changes
-  if (Array.isArray(frame.changes)) {
-    changes = frame.changes.filter((c) => c && typeof c === 'object' && typeof c.key === 'string')
-  } else if (typeof frame.key === 'string') {
-    changes = [{ key: frame.key, val: frame.value }]
-  } else {
+  if (!frame || typeof frame !== 'object' || typeof frame.sessionId !== 'string' || !Array.isArray(frame.changes)) {
     return null
   }
+  const seq = typeof frame.seq === 'number' ? frame.seq : 0
+  const changes = frame.changes.filter((c) => c && typeof c === 'object' && typeof c.key === 'string')
   return { type: 'projection', sessionId: frame.sessionId, seq, changes }
 }
 
@@ -933,10 +926,7 @@ export class RemoteHostGatewayClient {
    */
   async refreshSessionList() {
     if (this.disposed) return []
-    let res = await this.callRpc('session/list', { _request: {} })
-    if (!res?.ok && res?.error?.code === 'gateway/arguments-invalid') {
-      res = await this.callRpc('session/list', {})
-    }
+    const res = await this.callRpc('session/list', { _request: {} })
     if (res && res.ok && Array.isArray(res.value?.items)) {
       this.remoteSessions.clear()
       for (const summary of res.value.items) {
@@ -1257,7 +1247,7 @@ export class RemoteWorkspaceBridge {
    *
    * Compatibility note: DSH exposes no public extension point for federating Gateway streams (the
    * `/api` RPC channel admits a single interceptor, already owned by `typertGateway`). This bridge
-   * therefore relies on these non-public members, verified against DSH 0.2.2-rc.5; every access is
+   * therefore relies on these non-public members, verified against DSH 0.3.0-rc.5; every access is
    * feature-detected so a missing member degrades to "no federation" instead of throwing:
    * - `typertGateway.dispatchRpc` / `openWireStream` (wrapped in index.js, restored on dispose)
    * - `typertGateway.remoteEventClients` (fallback delivery to pre-existing `$events` streams)
@@ -1633,9 +1623,7 @@ export class RemoteWorkspaceBridge {
    *
    * The remote DSH exposes these through its own `directoryPicker` Remote
    * namespace, which serves the same browse primitives the in-app Select
-   * Workspace Directory dialog drives locally. Older builds name a positional
-   * argument object `request`, so a rejected first attempt is retried once with
-   * that envelope before the failure is reported.
+   * Workspace Directory dialog drives locally.
    * @param {string} host
    * @param {'directoryPicker/list' | 'directoryPicker/createDirectory'} endpoint
    * @param {object} args named parameters of the primitive
@@ -1647,10 +1635,7 @@ export class RemoteWorkspaceBridge {
     if (!client || client.disposed) {
       throw new Error(`Host "${hostKey}" is not connected.`)
     }
-    let res = await client.callRpc(endpoint, args, undefined, 30_000)
-    if (!res.ok && res.error?.code === 'gateway/arguments-invalid') {
-      res = await client.callRpc(endpoint, { request: args }, undefined, 30_000)
-    }
+    const res = await client.callRpc(endpoint, args, undefined, 30_000)
     if (!res.ok) {
       throw new Error(res.error?.message || `Remote directory operation "${endpoint}" failed on ${hostKey}`)
     }
@@ -1761,10 +1746,7 @@ export class RemoteWorkspaceBridge {
       // Match WorkspaceCommands.create -> realpathNormalize: forward `options.path`
       // verbatim so paths ending in spaces resolve to the exact directory picked.
       const targetPath = options.path
-      let createRes = await client.callRpc('workspace/create', { request: { path: targetPath } })
-      if (!createRes?.ok && createRes?.error?.code === 'gateway/arguments-invalid') {
-        createRes = await client.callRpc('workspace/create', { path: targetPath })
-      }
+      const createRes = await client.callRpc('workspace/create', { request: { path: targetPath } })
       if (!createRes.ok) {
         throw new Error(createRes.error?.message || `Failed to create workspace at "${options.path}" on ${hostKey}`)
       }

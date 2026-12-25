@@ -533,8 +533,8 @@ Match host 203.0.113.*
           }
 
           // Attempt 2: succeeds and emits ready
-          child.stdout.write(`${EVENT_PREFIX}{"type":"phase","phase":"installing_dsh","version":"0.2.2-rc.3"}\n`)
-          child.stdout.write(`${EVENT_PREFIX}{"type":"dsh_ready","version":"0.2.2-rc.3","cached":false}\n`)
+          child.stdout.write(`${EVENT_PREFIX}{"type":"phase","phase":"installing_dsh","version":"0.3.0-rc.5"}\n`)
+          child.stdout.write(`${EVENT_PREFIX}{"type":"dsh_ready","version":"0.3.0-rc.5","cached":false}\n`)
           child.stdout.write(`${EVENT_PREFIX}{"type":"version_pruned","version":"0.1.0"}\n`)
           child.stdout.write(`${EVENT_PREFIX}{"type":"ready","url":"http://127.0.0.1:41234/?token=abc","remotePort":3080,"localPort":41234,"profile":"custom-prof","pid":4321,"initializedFromWeb":true}\n`)
 
@@ -552,7 +552,7 @@ Match host 203.0.113.*
 
       const manager = new RemoteConnectionManager({
         sshConfigPath,
-        dshVersion: '0.2.2-rc.3',
+        dshVersion: '0.3.0-rc.5',
         spawnProcess: mockSpawn,
         fetchImpl: async () => new Response(null, { status: 404 }),
         openBrowser: async (url) => ({ opened: false, url, fallbackRequired: true, reason: 'Headless test environment' }),
@@ -666,7 +666,7 @@ Match host 203.0.113.*
 
       const manager = new RemoteConnectionManager({
         sshConfigPath,
-        dshVersion: '0.2.2-rc.3',
+        dshVersion: '0.3.0-rc.5',
         spawnProcess: mockSpawn,
       })
 
@@ -728,7 +728,7 @@ Match host 203.0.113.*
 
       const manager = new RemoteConnectionManager({
         sshConfigPath,
-        dshVersion: '0.2.2-rc.5',
+        dshVersion: '0.3.0-rc.5',
         spawnProcess: mockSpawn,
         dshStartupTimeoutMs: 50,
       })
@@ -1043,7 +1043,7 @@ Match host 203.0.113.*
         sshConfigPath,
         homeDir: tmpRoot,
         localProfileDir: profileDir,
-        dshVersion: '0.2.2-rc.3',
+        dshVersion: '0.3.0-rc.5',
         spawnProcess: mockSpawn,
       })
 
@@ -1395,7 +1395,7 @@ Match host 203.0.113.*
                     },
                   }),
                 })
-                // A live 0.2.2 projection frame: `changes` is an array of `{ key, val }` entries.
+                // A live projection frame: `changes` is an array of `{ key, val }` entries.
                 this.emit('message', {
                   data: JSON.stringify({
                     type: 'item',
@@ -1637,7 +1637,7 @@ Match host 203.0.113.*
       const manager = new RemoteConnectionManager({
         sshConfigPath,
         localProfileDir: profileDir,
-        dshVersion: '0.2.2-rc.3',
+        dshVersion: '0.3.0-rc.5',
         spawnProcess: mockSpawn,
         fetchImpl: mockFetch,
         createWs: () => new MockWs(),
@@ -1736,7 +1736,7 @@ Match host 203.0.113.*
           /must be connected before browsing remote directories/,
         )
 
-        // Legacy argument envelope and malformed payloads degrade gracefully
+        // Malformed directory-listing payloads degrade gracefully
         assert.deepEqual(
           normalizeRemoteDirectoryListing({ entries: [{ path: '/srv/app' }, null, { name: 'no-path' }], truncated: 'yes' }),
           {
@@ -1767,10 +1767,10 @@ Match host 203.0.113.*
           normalizeProjectionFrame({ sessionId: 's', seq: 3, changes: [{ key: 'b', val: 2 }, null, { val: 9 }] }),
           { type: 'projection', sessionId: 's', seq: 3, changes: [{ key: 'b', val: 2 }] },
         )
-        assert.deepEqual(
+        assert.equal(
           normalizeProjectionFrame({ sessionId: 's', seq: 1, key: 'title', value: 'x' }),
-          { type: 'projection', sessionId: 's', seq: 1, changes: [{ key: 'title', val: 'x' }] },
-          'Pre-0.2.2 single-key frames are converted to the array shape',
+          null,
+          'Frames without a changes array are rejected',
         )
         assert.equal(normalizeProjectionFrame({ sessionId: 's', changes: { title: 'x' } }), null)
 
@@ -2005,13 +2005,13 @@ Match host 203.0.113.*
     const ask = await listeners[0]({ name: 'remote_ssh_connect', arguments: { action: 'kill_remote_port', host: 'box' } }, async () => allow)
     assert.equal(ask.kind, 'ask')
 
-    const { script } = buildRemoteBootstrapScript({ dshVersion: '0.2.2-rc.5', remotePort: 3080, localPort: 54321 })
+    const { script } = buildRemoteBootstrapScript({ dshVersion: '0.3.0-rc.5', remotePort: 3080, localPort: 54321 })
     assert.ok(script.includes(`NODE_SHA256_X64='${NODE_TARBALL_SHA256['v26.15.1'].x64}'`))
     assert.ok(script.includes(`NODE_SHA256_ARM64='${NODE_TARBALL_SHA256['v26.15.1'].arm64}'`))
     assert.ok(script.includes('ACTUAL_SHA256'))
-    const unpinned = buildRemoteBootstrapScript({ dshVersion: '0.2.2-rc.5', remotePort: 3080, localPort: 54321, nodeFallbackVersion: 'v99.0.0' }).script
+    const unpinned = buildRemoteBootstrapScript({ dshVersion: '0.3.0-rc.5', remotePort: 3080, localPort: 54321, nodeFallbackVersion: 'v99.0.0' }).script
     assert.ok(unpinned.includes("NODE_SHA256_X64=''"), 'Unpinned Node versions carry no digest and are refused at install time')
-    assert.throws(() => buildRemoteBootstrapScript({ dshVersion: '0.2.2-rc.5', remotePort: 3080, localPort: 54321, nodeFallbackVersion: "v1'; rm -rf ~" }))
+    assert.throws(() => buildRemoteBootstrapScript({ dshVersion: '0.3.0-rc.5', remotePort: 3080, localPort: 54321, nodeFallbackVersion: "v1'; rm -rf ~" }))
 
     const bridge = new RemoteWorkspaceBridge({})
     assert.equal(await bridge.tryProxyRawHttpRequest({ url: '/api/session/uploadFileBinary?sessionId=x', method: 'GET', headers: {} }, {}), false)

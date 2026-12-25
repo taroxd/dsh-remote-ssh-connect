@@ -115,7 +115,7 @@ printf '%s\\n' '${EVENT_PREFIX}{"type":"kill_result","ok":true}'
  * and supervises the remote DSH process tied to the SSH connection's stdin lifecycle.
  *
  * @param {object} options
- * @param {string} options.dshVersion - Exact DSH version to install/run (e.g. "0.2.2-rc.3").
+ * @param {string} options.dshVersion - Exact DSH version to install/run (e.g. "0.3.0-rc.5").
  * @param {number} options.remotePort - Remote port for DSH web server (default 3080).
  * @param {number} options.localPort - Local forwarded port mapped to remotePort.
  * @param {string} options.profile - DSH profile name (default "web").

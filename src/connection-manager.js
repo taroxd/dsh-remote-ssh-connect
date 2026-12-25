@@ -35,7 +35,7 @@ export const DEFAULT_PROFILE = 'web'
 export const DEFAULT_DSH_STARTUP_TIMEOUT_MS = 180_000
 
 /**
- * Resolve the running local DSH version string (e.g. "0.2.2-rc.5").
+ * Resolve the running local DSH version string (e.g. "0.3.0-rc.5").
  * The remote host must run exactly this version, so there is deliberately no hard-coded fallback:
  * a stale constant would silently deploy an older DSH whose wire protocol may differ.
  * @returns {string | null} the version, or `null` when no local DSH manifest can be read
